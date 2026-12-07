@@ -22,7 +22,13 @@ strategy at 1%, replacing the +1.5R bot.
 ### Changed
 - **`bot-tp`** runs `trend_portfolio_tp15_pause_h.toml` with `PAPER_INITIAL_EQUITY=5000`
   and its own `RISK_PCT_PER_TRADE=1.5`; label `Pause + H 1%` in Telegram, alerts and
-  Grafana. The main, third and Binance demo bots are unchanged.
+  Grafana. The main, third and Binance demo bots are unchanged. Deployed on 7 Dec 2026.
+
+### Docs
+- **docs/research.md:** the December research (entry indicators, soft sizing, the
+  refused-signal study, idea H) and the retirement of the +1.5R paper bot.
+- **Official reports** for `trend_portfolio_tp15_pause_h` (development, 2021-2025 and
+  holdout) in docs/reports, logged in docs/research-log.jsonl.
 
 ## 2.4.0
 

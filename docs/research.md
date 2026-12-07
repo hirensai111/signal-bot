@@ -361,7 +361,9 @@ a **second paper bot** next to the unchanged 0.2.0 exit
 (`strategies/trend_portfolio_tp15.toml`, `take_profit_r = 1.5`, `trail_atr = 0`;
 docs/deployment.md, *Second paper bot*), so the forward test compares them on the same
 prices from the same day. The research code reproduces C exactly from that config
-(1390 trades, +9.1%/yr; 312 trades, +4.5% in the holdout).
+(1390 trades, +9.1%/yr; 312 trades, +4.5% in the holdout). That paper bot was retired
+on 7 December 2026 after 23 closed trades; the third bot keeps the +1.5R exit on paper
+(see *Risk sizing by breakout strength* below).
 
 ### Cooling-off pause (November 2026, after the holdout)
 
@@ -414,6 +416,9 @@ All three bots trade the same frozen breakout entries on the same 11 Delta perpe
 | 1. Main | `trend_portfolio.toml` (`875c2500…`) | 2 ATR stop, 3 ATR trailing stop, no target | – |
 | 2. +1.5R | `trend_portfolio_tp15.toml` (`f1999311…`) | Fixed 2 ATR stop, +1.5R target | – |
 | 3. +1.5R + pause | `trend_portfolio_tp15_pause.toml` (`6318e58e…`) | Same as bot 2 | Correlated risk 5% (not 2%); 48 h pause after 5 losses in a row |
+
+Bot 2 stopped paper trading on 7 December 2026; its slot (`bot-tp`) now runs a fourth
+config, `trend_portfolio_tp15_pause_h.toml` (see *Risk sizing by breakout strength*).
 
 Each was run through `scripts/research_portfolio.py` (6 criteria, cost sensitivity,
 90-day windows, 50 random-entry portfolios). Bot 1's reports were regenerated at `bcbaaa0`
@@ -566,3 +571,87 @@ Bot 2's account under the same per-coin cooldown after a win: holdout +1.5% / +2
 3 / 7 / 14 / 30 days, against +4.4% and +35.7% without. Its trades right after a winning
 exit on the same coin were among its best (+0.40R average within 3 days), because the
 +1.5R target leaves the rest of the trend for the next breakout.
+
+### Risk sizing by breakout strength: idea H (December 2026, after the holdout)
+
+A batch of tests on 7 December 2026, mostly on the third bot at **1% risk with every
+account rule doubled** (open risk 6%, correlated risk 10%, risk halved at 20% down, halt at
+40%), $10,000, 2021-01 to 2026-09. Everything here was chosen with the holdout year in
+view, so all of it is in-sample. The scripts ran outside the repo; the deployed config
+below reproduces the idea H column to the trade.
+
+What came before idea H:
+
+* **Entry indicators don't separate winners from losers.** Grouping trades by ADX,
+  efficiency ratio, choppiness, Bollinger width, ATR percentile, breakout distance in ATR,
+  recent failed breakouts and the BTC regime found nothing beyond chance.
+* **Skipping weak breakouts** (closes less than 0.32 ATR past the channel) helped a little,
+  but only at that exact cut-off. Too fragile to adopt.
+* **Soft sizing was the strongest single idea:** risk 0.5% when the close is 0.32 ATR or
+  less past the channel, 1.5% at 1.12 ATR or more, in a straight line between (a 1% base
+  scaled 0.5× to 1.5×). It beat flat 1% at about the same average risk, on $10,000 and on
+  $1,500.
+* **The refusals that protect, and the one that costs.** Trades refused by the open-risk,
+  correlated-risk and margin-buffer limits lose on average, so those limits stay. The
+  3-entries-per-bar cap refuses good trades on the third bot (listed dates: +101% with 3,
+  +153% with 4, +184% with no cap); it made no difference for the main bot, and 8 open
+  positions instead of 6 was worse for it.
+
+**Idea H** combines three rules: soft sizing; up to **4 new entries per 4h bar, strongest
+breakout first**; and, when a bar's best candidates together ask for more open risk than
+is left, **shrink them all by the same share** instead of refusing the last one. In code
+these are portfolio rules 10 and 11 (`soft_sizing`, `share_open_risk` in
+`risk/portfolio.py`, both off by default) plus `max_entries_per_bar = 4`.
+
+Return and worst drop, $10,000 at 1% with rules doubled (holdout / development / 2021-2025):
+
+| Bot | Variant | Holdout | Development | 2021-2025, all coins |
+|---|---|---|---|---|
+| Main | Flat 1% (as researched) | +29.0%, -31.5% | +77.6%, -16.8% | +101.7%, -34.8% |
+| Main | Soft sizing | +25.8%, -31.3% | +62.4%, -17.2% | +131.9%, -28.4% |
+| Main | Soft sizing, 4 per bar | +25.1%, -30.0% | +75.4%, -17.6% | +134.7%, -28.6% |
+| Main | **Idea H** | +25.1%, -30.4% | +73.0%, -17.6% | +178.6%, -28.8% |
+| Third | Flat 1% (as researched) | +11.9%, -29.3% | +86.4%, -20.7% | +367.8%, -20.9% |
+| Third | Soft sizing | +18.7%, -28.2% | +108.9%, -19.0% | +502.8%, -19.2% |
+| Third | Soft sizing, 4 per bar | +21.8%, -28.7% | +86.0%, -20.1% | +502.6%, -20.3% |
+| Third | **Idea H** | **+35.2%, -28.7%** | **+100.5%, -20.3%** | **+581.5%, -20.5%** |
+
+Trades for the third bot, flat / idea H: 288 / 316, 451 / 510, 1336 / 1484. On $1,500 the
+pattern is the same (third bot +9.7% / +73.5% / +338.7% flat against +31.6% / +94.9% /
++564.5% with idea H; main bot better only on the long view).
+
+What it shows:
+
+* **Idea H helped the third bot in every period and the main bot only in the long view.**
+  The main bot is slightly worse on development data and in the holdout year.
+* **Worst drops barely move.** Idea H trades more and sizes up on strong breakouts, but the
+  doubled account limits still cap the total at risk.
+* **Sharing is where the extra trades come from.** On the third bot's long view, 182 bars
+  had their candidates shrunk (to 0.33× on average) instead of the last one being refused.
+  Shrunk trades can fall below one contract on smaller accounts (147 such refusals on the
+  long view).
+* **Treat it as a hypothesis.** The 0.32 and 1.12 ATR cut-offs were read from data that
+  includes the holdout year, so the holdout figure is not clean evidence.
+
+On 7 December 2026 the retired +1.5R paper bot's slot (`bot-tp`) was restarted on a fresh
+$5,000 account running `trend_portfolio_tp15_pause_h.toml`: the third bot's entries, exit
+and losing-streak pause, at 1% base risk with every rule doubled and idea H on
+(docs/deployment.md, *Second paper bot*). The research code with that config reproduces
+the table above exactly on $10,000 (+581.52% / +100.55% / +35.21%; 1484 / 510 / 316
+trades) and gives +587.2% / +99.8% / +35.5% on $5,000. Judge it against the third bot
+(flat 0.5%) in R and percent, not dollars: same signals and exit, different sizing.
+
+Official reports for that config (`trend_portfolio_tp15_pause_h.toml`, `23bc0e92…`,
+$5,000, `scripts/research_portfolio.py`, 50 random-entry portfolios, 8 December 2026).
+The holdout run is logged look 7. All three pass the six criteria, but the rules were
+picked with every period in view, so this is not a validation:
+
+| Period | Return | Per year | Max DD | Trades | Wins | R per trade (95% CI) | 90-day windows >= 0 | Random pct | At 3x costs |
+|---|---|---|---|---|---|---|---|---|---|
+| Development (Delta dates) | +99.8% | +47.4% | -20.2% | 512 | 46% | +0.10 (-0.01 to +0.21) | 71% | 100 | +29.8% |
+| 2021-2025, all coins | +587.2% | +50.1% | -20.4% | 1481 | 46% | +0.12 (+0.06 to +0.18) | 79% | 100 | +189.2% |
+| Holdout | +35.5% | +35.6% | -28.6% | 316 | 45% | +0.09 (-0.05 to +0.23) | 75% | 98 | +17.8% |
+
+The R per trade is close to the third bot's at 0.5% (+0.06 to +0.16); the higher returns
+come from larger, more frequent trades and the doubled account limits, which also
+double the drops.
