@@ -1,4 +1,10 @@
 apiVersion: 1
+# Grafana finds a provisioned datasource by name. When a name changes but the uid stays,
+# the old entry must be deleted first, or creating the new name fails on the uid and
+# Grafana stops at startup. Deletes run before the datasources below are created.
+deleteDatasources:
+  - name: Signal Bot DB (TP 1.5R)
+    orgId: 1
 datasources:
   - name: Prometheus
     uid: prometheus

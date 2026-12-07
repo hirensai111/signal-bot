@@ -258,3 +258,18 @@ def test_paper_only_setting_refuses_live():
         _env_file=None, exec_mode="live", paper_only=True, delta_api_key="k", delta_api_secret="s"
     )
     assert any("PAPER_ONLY" in p for p in s.validate_for_startup())
+
+
+def test_renamed_datasources_are_deleted_before_provisioning():
+    # Grafana looks a provisioned datasource up by name. Renaming one but keeping its uid
+    # makes the create fail on the uid ("data source with the same uid already exists")
+    # and Grafana stops at startup, so the old name must be listed under deleteDatasources.
+    cfg = yaml.safe_load(
+        (ROOT / "deploy/grafana/provisioning/datasources/datasources.yml").read_text()
+    )
+    current = {d["name"] for d in cfg["datasources"]}
+    deleted = {d["name"] for d in cfg.get("deleteDatasources", [])}
+    assert "Signal Bot DB (TP 1.5R)" in deleted
+    assert not deleted & current, "a datasource that is still provisioned must not be deleted"
+    uids = [d["uid"] for d in cfg["datasources"]]
+    assert len(uids) == len(set(uids))
