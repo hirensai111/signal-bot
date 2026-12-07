@@ -105,7 +105,11 @@ def test_second_paper_bot_is_optional_paper_only_and_separate():
     env = tp["environment"]
     assert tp["profiles"] == ["tp"]  # never started by a plain `docker compose up`
     assert env["EXEC_MODE"] == "paper" and env["PAPER_ONLY"] == "true"
-    assert env["STRATEGY_CONFIG"].endswith("trend_portfolio_tp15.toml")
+    # since Dec 2026: the third bot's strategy at 1% with idea-H sizing, on a fresh $5,000
+    assert env["STRATEGY_CONFIG"].endswith("trend_portfolio_tp15_pause_h.toml")
+    assert env["PAPER_INITIAL_EQUITY"] == "5000"
+    # its own operator cap covers the largest soft-sized trade (1% x 1.5) and no more
+    assert env["RISK_PCT_PER_TRADE"] == "1.5"
     assert env["DATABASE_URL"].endswith("/signal_bot_tp")
     assert main["environment"]["DATABASE_URL"].endswith("/signal_bot")
     assert env["TELEGRAM_COMMANDS"] == "false" and env["BOT_LABEL"]
@@ -117,6 +121,23 @@ def test_second_paper_bot_is_optional_paper_only_and_separate():
     assert "signal_bot_tp" in (ROOT / "deploy/backup/backup.sh").read_text()
     prom = (ROOT / "deploy/prometheus/prometheus.yml").read_text()
     assert '"bot-tp"' in prom and "regex: (bot-tp2?|bot-bn)" in prom
+
+
+def test_second_bot_reset_saves_the_old_history_before_emptying_the_slot():
+    script = (ROOT / "deploy/reset-paper-tp.sh").read_text()
+    # needs an explicit go-ahead, and checks the checkout before touching anything
+    assert '"${2:-}" != "--delete-old-history"' in script
+    assert script.index("preflight") < script.index("stop bot-tp")
+    assert "trend_portfolio_tp15_pause_h.toml" in script
+    # the dump and the paper checkpoint are saved before the database is dropped
+    dump = script.index("pg_dump -Fc -U signalbot -d signal_bot_tp")
+    state = script.index('cat "$PAPER_STATE_PATH"')
+    drop = script.index("DROP DATABASE IF EXISTS signal_bot_tp WITH (FORCE)")
+    assert dump < drop and state < drop and 'test -s "$snapshot/signal_bot_tp.dump"' in script
+    # only bot-tp's database and checkpoint are touched; the slot is verified empty
+    assert script.count("DROP DATABASE") == 1 and "signal_bot_tp2" not in script
+    assert "run --rm --no-deps -T db-roles" in script and '[ "$tables" = 0 ]' in script
+    assert "set -euo pipefail" in script
 
 
 def test_binance_demo_bot_is_optional_pinned_to_demo_and_separate():

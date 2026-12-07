@@ -27,7 +27,7 @@ datasources:
     secureJsonData:
       password: $GRAFANA_DB_PASSWORD
   # The second paper bot's database (compose profile "tp"); empty until that bot runs.
-  - name: Signal Bot DB (TP 1.5R)
+  - name: Signal Bot DB (Pause + H 1%)
     uid: signalbot-db-tp
     type: grafana-postgresql-datasource
     url: postgres:5432

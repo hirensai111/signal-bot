@@ -35,6 +35,11 @@ Rules, applied to candidates in rank order (strongest breakout first, then symbo
    ``max_gross_leverage`` 3 and ``position_leverage`` 5, margin in use stays <= 60%.
 9. **Cooling-off pause (optional).** After ``loss_pause_after`` losing trades in a row,
    no new entries for ``loss_pause_hours`` after the latest loss.  Off by default.
+10. **Soft sizing (optional).** With ``soft_sizing``, rule 2's risk is multiplied by
+   ``soft_risk_min``..``soft_risk_max`` according to the breakout strength.  Off by default.
+11. **Proportional sharing (optional).** With ``share_open_risk``, a bar whose strongest
+   candidates ask for more than the open-risk room left has every candidate scaled down
+   pro rata before rules 2-8 are applied one by one.  Off by default.
 
 Every limit is a fraction of equity, so the rules scale with the account.
 """
@@ -70,6 +75,19 @@ class PortfolioLimits:
     # 0 = off.  Open positions are unaffected; a win resets the count.
     loss_pause_after: int = 0
     loss_pause_hours: float = 0.0
+    # Soft sizing (off by default): each trade risks risk_per_trade x a multiplier set by
+    # its breakout strength (ATRs beyond the channel): soft_risk_min at or below
+    # soft_strength_low, soft_risk_max at or above soft_strength_high, linear in between.
+    soft_sizing: bool = False
+    soft_strength_low: float = 0.32
+    soft_strength_high: float = 1.12
+    soft_risk_min: float = 0.5
+    soft_risk_max: float = 1.5
+    # Proportional sharing (off by default): when the strongest candidates of one bar
+    # close (as many as max_entries_per_bar and the free position slots allow) ask for
+    # more risk than is left under max_open_risk, every candidate of that bar is scaled
+    # down by (room left / risk asked) instead of the weakest being refused.
+    share_open_risk: bool = False
 
     @classmethod
     def from_mapping(cls, cfg: Mapping[str, Any] | None) -> PortfolioLimits:
@@ -194,6 +212,49 @@ def correlated_risk(state: PortfolioState, legs: list[tuple[str, float]]) -> flo
     return math.sqrt(max(total, 0.0))
 
 
+def risk_multiplier(limits: PortfolioLimits, strength: float) -> float:
+    """Soft-sizing multiplier of ``risk_per_trade`` for a breakout *strength* (1 when off)."""
+    if not limits.soft_sizing:
+        return 1.0
+    lo, hi = limits.soft_strength_low, limits.soft_strength_high
+    x = 1.0 if hi <= lo else min(max((strength - lo) / (hi - lo), 0.0), 1.0)
+    return limits.soft_risk_min + x * (limits.soft_risk_max - limits.soft_risk_min)
+
+
+def _margin_ok(c: Candidate, limits: PortfolioLimits) -> bool:
+    per_unit = abs(c.entry - c.stop)
+    return per_unit / c.entry < 0.5 / max(limits.position_leverage, 1)
+
+
+def _share(
+    state: PortfolioState,
+    ordered: list[Candidate],
+    limits: PortfolioLimits,
+    risk_fraction: float,
+) -> float:
+    """Proportional-sharing factor for one bar (1 when off or when everything fits)."""
+    if not limits.share_open_risk:
+        return 1.0
+    held = {p.symbol for p in state.positions}
+    eligible = [
+        c
+        for c in ordered
+        if c.fixed_contracts is None
+        and c.entry > 0
+        and abs(c.entry - c.stop) > 0
+        and c.symbol not in held
+        and _margin_ok(c, limits)
+    ]
+    slots = max(0, min(limits.max_entries_per_bar, limits.max_positions - len(state.positions)))
+    asked = sum(
+        state.equity * risk_fraction * risk_multiplier(limits, c.strength) for c in eligible[:slots]
+    )
+    room = limits.max_open_risk * state.equity - sum(p.risk for p in state.positions)
+    if asked <= 0 or asked <= room:
+        return 1.0
+    return max(room, 0.0) / asked
+
+
 def admit(
     state: PortfolioState, candidates: Iterable[Candidate], limits: PortfolioLimits
 ) -> list[Admission]:
@@ -215,12 +276,16 @@ def admit(
         limits.drawdown_risk_scale if dd >= limits.drawdown_reduce - eps else 1.0
     )
 
+    share = _share(state, ordered, limits, risk_fraction)
     positions = list(state.positions)
     accepted_now = 0
     for c in ordered:
         reason = None
         per_unit = abs(c.entry - c.stop)
         contracts = qty = risk = notional = 0.0
+        trade_fraction = risk_fraction
+        if limits.soft_sizing or limits.share_open_risk:
+            trade_fraction = risk_fraction * risk_multiplier(limits, c.strength) * share
         if per_unit <= 0 or c.entry <= 0:
             reason = "invalid_stop"
         elif any(p.symbol == c.symbol for p in positions):
@@ -236,7 +301,7 @@ def admit(
             if c.fixed_contracts is not None:
                 contracts = float(c.fixed_contracts)
             else:
-                target_qty = equity * risk_fraction / per_unit
+                target_qty = equity * trade_fraction / per_unit
                 contracts = math.floor(target_qty / cv + 1e-9) if cv > 0 else 0.0
             if c.spec.max_contracts is not None:
                 contracts = min(contracts, math.floor(c.spec.max_contracts))
@@ -259,7 +324,7 @@ def admit(
             if gross > limits.max_gross_leverage * equity * (1 + 1e-9):
                 reason = "max_gross_leverage"
         if reason is not None:
-            out.append(Admission(c, False, reason, risk_fraction=risk_fraction))
+            out.append(Admission(c, False, reason, risk_fraction=trade_fraction))
             continue
         out.append(
             Admission(
@@ -269,7 +334,7 @@ def admit(
                 contracts=contracts,
                 qty=qty,
                 risk_amount=risk,
-                risk_fraction=risk_fraction,
+                risk_fraction=trade_fraction,
                 notional=notional,
             )
         )
@@ -375,14 +440,17 @@ def governor_defaults(limits: PortfolioLimits, explicit: dict[str, Any]) -> dict
 def apply_operator_caps(limits: PortfolioLimits, explicit: dict[str, Any]) -> PortfolioLimits:
     """Stricter operator settings override the researched limits (never looser).
 
-    ``RISK_PCT_PER_TRADE`` (percent) caps ``risk_per_trade``; ``MAX_CONCURRENT_POSITIONS``
-    caps ``max_positions``.  Only values the operator set explicitly count.
+    ``RISK_PCT_PER_TRADE`` (percent) caps ``risk_per_trade``; with soft sizing it caps the
+    largest trade, ``risk_per_trade x soft_risk_max``, so the base risk is lowered to fit.
+    ``MAX_CONCURRENT_POSITIONS`` caps ``max_positions``.  Only values the operator set
+    explicitly count.
     """
     out = limits
     if "risk_pct_per_trade" in explicit:
-        out = replace(
-            out, risk_per_trade=min(out.risk_per_trade, float(explicit["risk_pct_per_trade"]) / 100)
-        )
+        cap = float(explicit["risk_pct_per_trade"]) / 100
+        if out.soft_sizing and out.soft_risk_max > 1:
+            cap /= out.soft_risk_max
+        out = replace(out, risk_per_trade=min(out.risk_per_trade, cap))
     if "max_concurrent_positions" in explicit:
         out = replace(
             out, max_positions=min(out.max_positions, int(explicit["max_concurrent_positions"]))

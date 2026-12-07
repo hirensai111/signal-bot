@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+The second paper bot's slot now forward-tests "idea H" risk sizing on the third bot's
+strategy at 1%, replacing the +1.5R bot.
+
+### Added
+- **Soft sizing** (portfolio rule 10, off by default): with `soft_sizing`, each trade risks
+  `risk_per_trade` × 0.5–1.5 by breakout strength (`soft_strength_low` 0.32 to
+  `soft_strength_high` 1.12 ATR). `RISK_PCT_PER_TRADE` then caps the largest trade.
+- **Proportional sharing** (portfolio rule 11, off by default): with `share_open_risk`, a
+  bar whose strongest takeable candidates ask for more than the open-risk room left has
+  every candidate scaled down pro rata instead of the weakest refused.
+- **`trend_portfolio_tp15_pause_h`:** the third bot's strategy at 1% base risk, every
+  account rule doubled, up to 4 entries per bar, both rules on, $5,000 start.
+  Reproduces the research run exactly (long view +581.5%, development +100.5%,
+  holdout +35.2% on $10,000).
+- **`deploy/reset-paper-tp.sh`:** one-time switch of the `bot-tp` slot. Saves the old
+  database and paper checkpoint, empties both, and starts a fresh $5,000 account.
+
+### Changed
+- **`bot-tp`** runs `trend_portfolio_tp15_pause_h.toml` with `PAPER_INITIAL_EQUITY=5000`
+  and its own `RISK_PCT_PER_TRADE=1.5`; label `Pause + H 1%` in Telegram, alerts and
+  Grafana. The main, third and Binance demo bots are unchanged.
+
 ## 2.4.0
 
 A third paper bot to forward-test two account rules on the second bot's strategy.

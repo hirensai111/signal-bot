@@ -202,6 +202,7 @@ def test_return_correlations_are_causal_and_need_enough_overlap():
         "trend_portfolio",
         "trend_portfolio_tp15",
         "trend_portfolio_tp15_pause",
+        "trend_portfolio_tp15_pause_h",
         "trend_portfolio_1pct",
     ],
 )
@@ -229,6 +230,117 @@ def test_one_percent_config_doubles_every_account_rule_and_nothing_else():
         assert double["portfolio"][key] == pytest.approx(expected), key
     assert double["params"] == base["params"] and double["universe"] == base["universe"]
     assert double["costs"] == base["costs"]
+
+
+def test_idea_h_config_doubles_the_third_bot_and_adds_only_the_sizing_rules():
+    def load(name):
+        with open(f"signal_bot/research/strategies/{name}.toml", "rb") as fh:
+            return tomllib.load(fh)
+
+    base, h = load("trend_portfolio_tp15_pause"), load("trend_portfolio_tp15_pause_h")
+    doubled = ("risk_per_trade", "max_open_risk", "max_correlated_risk")
+    doubled += ("drawdown_reduce", "drawdown_halt")
+    for key, value in base["portfolio"].items():
+        expected = value * 2 if key in doubled else 4 if key == "max_entries_per_bar" else value
+        assert h["portfolio"][key] == pytest.approx(expected), key
+    added = set(h["portfolio"]) - set(base["portfolio"])
+    assert added == {
+        "soft_sizing",
+        "soft_strength_low",
+        "soft_strength_high",
+        "soft_risk_min",
+        "soft_risk_max",
+        "share_open_risk",
+    }
+    assert h["portfolio"]["soft_sizing"] is True and h["portfolio"]["share_open_risk"] is True
+    assert h["params"] == base["params"] and h["universe"] == base["universe"]
+    assert h["costs"] == base["costs"] and h["signal_config"] == base["signal_config"]
+    assert h["sizing"]["initial_equity"] == 5000.0
+
+
+H = dict(soft_sizing=True, share_open_risk=True, max_correlated_risk=1.0)
+
+
+def test_new_sizing_rules_are_off_by_default_and_change_nothing():
+    limits = PortfolioLimits(max_correlated_risk=1.0)
+    assert not limits.soft_sizing and not limits.share_open_risk
+    pos = [OpenPosition(f"S{i}", "long", 10, 100, 100, 95) for i in range(4)]
+    cands = [cand(f"N{i}", strength=s) for i, s in enumerate((0.1, 0.5, 1.0, 2.0))]
+    explicit = PortfolioLimits(
+        max_correlated_risk=1.0, soft_sizing=False, share_open_risk=False, soft_risk_max=9.0
+    )
+    for st in (state(), state(positions=pos, corr=_zero_corr(8))):
+        assert admit(st, cands, limits) == admit(st, cands, explicit)
+
+
+def test_soft_sizing_scales_risk_with_breakout_strength():
+    from signal_bot.risk.portfolio import risk_multiplier
+
+    limits = PortfolioLimits(soft_sizing=True)
+    assert risk_multiplier(limits, 0.0) == pytest.approx(0.5)
+    assert risk_multiplier(limits, 0.32) == pytest.approx(0.5)
+    assert risk_multiplier(limits, 0.72) == pytest.approx(1.0)  # halfway
+    assert risk_multiplier(limits, 1.12) == pytest.approx(1.5)
+    assert risk_multiplier(limits, 5.0) == pytest.approx(1.5)
+    assert risk_multiplier(PortfolioLimits(), 5.0) == 1.0  # off
+    # 0.5% base on $10k at $5 a unit: weak 0.25% -> 5 units, strong 0.75% -> 15 units
+    lim = PortfolioLimits(soft_sizing=True, max_correlated_risk=1.0)
+    weak, strong = admit(state(), [cand("W", strength=0.1), cand("S", strength=2.0)], lim)[::-1]
+    assert (weak.candidate.symbol, weak.contracts) == ("W", 5)
+    assert (strong.candidate.symbol, strong.contracts) == ("S", 15)
+    assert strong.risk_fraction == pytest.approx(0.0075)
+
+
+def test_proportional_sharing_shrinks_a_crowded_bar_instead_of_refusing():
+    # $10k, 3% open-risk cap = $300; $200 already at risk leaves $100 of room.
+    pos = [OpenPosition(f"S{i}", "long", 10, 100, 100, 95) for i in range(4)]
+    st = state(positions=pos, corr=_zero_corr(8))
+    cands = [cand("A", strength=2.0), cand("B", strength=2.0)]  # each asks 0.75% = $75
+    flat = admit(st, cands, PortfolioLimits(soft_sizing=True, max_correlated_risk=1.0))
+    # without sharing the first fits ($75) and the second is refused
+    assert [(a.accepted, a.reason) for a in flat] == [(True, None), (False, "max_open_risk")]
+    shared = admit(st, cands, PortfolioLimits(**H))
+    # with sharing both are scaled by 100/150: $50 each = 10 units, total exactly the cap
+    assert [(a.accepted, a.contracts) for a in shared] == [(True, 10), (True, 10)]
+    assert sum(a.risk_amount for a in shared) == pytest.approx(100)
+    assert shared[0].risk_fraction == pytest.approx(0.0075 * 100 / 150)
+
+
+def test_proportional_sharing_counts_only_the_bars_takeable_trades():
+    # 2 entries allowed per bar: the third candidate does not dilute the first two
+    lim = PortfolioLimits(**H, max_entries_per_bar=2, max_open_risk=0.01)
+    out = admit(state(), [cand(s, strength=0.72) for s in "ABC"], lim)  # 0.5% each asked
+    assert [(a.candidate.symbol, a.accepted, a.contracts, a.reason) for a in out] == [
+        ("A", True, 10, None),
+        ("B", True, 10, None),
+        ("C", False, 0, "max_entries_per_bar"),
+    ]
+    # a coin already held is not counted, and a full book shares nothing
+    held = [OpenPosition("A", "long", 10, 100, 100, 95)]
+    out = admit(state(positions=held, corr=_zero_corr(3)), [cand("A"), cand("B")], lim)
+    assert out[0].reason == "symbol_exposed" and out[1].accepted
+
+
+def test_presized_rechecks_keep_their_size_under_the_new_rules():
+    pos = [OpenPosition(f"S{i}", "long", 10, 100, 100, 95) for i in range(4)]
+    st = state(positions=pos, corr=_zero_corr(8))
+    c = Candidate("A", "long", 100.0, 95.0, 0.0, CV1, fixed_contracts=10)
+    [a] = admit(st, [c], PortfolioLimits(**H))
+    assert a.accepted and a.contracts == 10 and a.risk_amount == pytest.approx(50)
+
+
+def test_operator_risk_cap_bounds_the_largest_soft_sized_trade():
+    from signal_bot.risk.portfolio import apply_operator_caps
+
+    soft = PortfolioLimits(risk_per_trade=0.01, soft_sizing=True)
+    # a 1.5% cap fits 1% x 1.5 exactly: unchanged
+    assert apply_operator_caps(soft, {"risk_pct_per_trade": 1.5}) == soft
+    # a 1% cap lowers the base so that the biggest trade risks 1%
+    capped = apply_operator_caps(soft, {"risk_pct_per_trade": 1.0})
+    assert capped.risk_per_trade == pytest.approx(0.01 / 1.5)
+    # flat sizing keeps the old meaning
+    flat = PortfolioLimits(risk_per_trade=0.01)
+    assert apply_operator_caps(flat, {"risk_pct_per_trade": 1.0}) == flat
 
 
 def test_governor_defaults_follow_the_portfolio_and_keep_stricter_operator_caps():

@@ -110,22 +110,46 @@ It builds the image, runs the preflight, restarts the bot and appends to
 `deploy-history.log`. Data, `.env` and backups are kept. On restart, reconciliation
 and the trailing-stop re-derivation restore open positions' stops.
 
-## Second paper bot (fixed +1.5R exit)
+## Second paper bot (third bot's strategy at 1%, idea-H risk sizing)
 
-An optional second bot forward-tests one exit variant next to the main bot, on the same
-live prices from the same day:
+Until December 2026 this slot ran the +1.5R exit variant (`trend_portfolio_tp15.toml`).
+It now runs the third bot's strategy on a fresh $5,000 paper account at 1% base risk,
+with every account rule doubled and "idea H" risk sizing:
 
-| | Main bot (`bot`) | Second bot (`bot-tp`) |
+| | Third bot (`bot-tp2`) | Second bot (`bot-tp`) |
 |---|---|---|
-| Strategy | `trend_portfolio.toml`: 2 ATR stop, 3 ATR trailing stop, no target | `trend_portfolio_tp15.toml`: the **same entries**, 2 ATR fixed stop, **take profit at +1.5R**, no trailing |
-| Portfolio rules | 0.5% risk per trade, 6 positions, 3% / 2% risk limits, drawdown brakes | identical |
-| Paper account | $10,000 | its own $10,000 |
-| Database / state | `signal_bot`, volume `botdata` | `signal_bot_tp` (created by `db-roles`), volume `botdata-tp` |
-| Control room | `127.0.0.1:8080` | `127.0.0.1:8081` |
-| Telegram | answers `/status` | same chat, every message tagged `[TP 1.5R]`, send-only |
+| Strategy | `trend_portfolio_tp15_pause.toml` | `trend_portfolio_tp15_pause_h.toml`: the **same entries, exit and 48h loss pause** |
+| Risk per trade | flat 0.5% | **0.5%–1.5% by breakout strength** (1% base; 0.5× at ≤ 0.32 ATR beyond the channel, 1.5× at ≥ 1.12 ATR) |
+| Entries per 4h bar | 3 | 4, strongest first |
+| Open risk | 3%; a trade that does not fit is refused | 6%; a bar that asks for more than the room left is **shrunk pro rata** |
+| Other limits | 5% correlated, halve at 10% down, halt at 20% | 10% correlated, halve at 20% down, halt at 40% |
+| Paper account | $10,000 | its own $5,000 (`PAPER_INITIAL_EQUITY`) |
+| Database / state | `signal_bot_tp2`, volume `botdata-tp2` | `signal_bot_tp` (created by `db-roles`), volume `botdata-tp` |
+| Control room | `127.0.0.1:8082` | `127.0.0.1:8081` |
+| Telegram | tagged `[TP 1.5R + pause]`, send-only | tagged `[Pause + H 1%]`, send-only |
 
-Why this variant: see docs/research.md, *Exit variants*. It was chosen after the holdout
-year had been seen, so only this forward test can judge it.
+The sizing rules are `soft_sizing` and `share_open_risk` in `[portfolio]`
+(`signal_bot/risk/portfolio.py`, rules 10 and 11); every other bot leaves them off and
+is unchanged. The bot sets `RISK_PCT_PER_TRADE=1.5` in compose because with soft sizing
+that cap bounds the largest trade (1% × 1.5); the shared `.env` value would otherwise
+shrink the whole bot. The strength cut-offs were picked on 2021–2026 data that includes
+the holdout year, so only this forward test can judge it.
+
+**Switching the slot from the +1.5R bot (once, December 2026).** Run the reset instead of
+`deploy/update.sh` for that release, with `tp` in `COMPOSE_PROFILES`:
+
+```bash
+cd /opt/signal-bot && sudo bash deploy/reset-paper-tp.sh <git sha> --delete-old-history
+```
+
+It builds and runs preflight first, then stops `bot-tp`, saves its database and paper
+checkpoint to `backups/paper-reset-tp-<stamp>/` (`signal_bot_tp.dump`,
+`paper_state_tp.json`, `reset.json`), drops and recreates `signal_bot_tp`, deletes the
+checkpoint, and starts every bot on the new image. The other bots keep their data. If it
+fails after stopping `bot-tp`, that bot stays stopped and the snapshot is kept.
+
+The +1.5R bot's original setup, for reference: the main bot's entries with a 2 ATR fixed
+stop and a +1.5R target (docs/research.md, *Exit variants*).
 
 **Turn it on** (once, on the server):
 
@@ -145,7 +169,7 @@ of memory.
 - Control rooms: `https://<server>.<tailnet>.ts.net:8443` (main) and `:8444` (second).
 - Grafana: the **Bot** selector at the top switches every metric and log panel; set
   **Trade database** to the matching database for the trade-performance panels.
-- Alerts are per bot. Telegram alerts about the second bot start with `[TP 1.5R bot]`.
+- Alerts are per bot. Telegram alerts about the second bot start with `[Pause + H 1% bot]`.
   Prometheus finds the second bot by its container name, so while it is stopped it has
   no target and raises no "bot down" alert. Docker restarts it if it crashes.
 - Backups include `signal_bot_tp-<stamp>.dump` and `paper_state_tp-<stamp>.json`;
@@ -153,8 +177,10 @@ of memory.
 - Soak report for the second bot:
   `sudo docker compose exec bot-tp python -m signal_bot.ops.soak --prometheus http://prometheus:9090 --instance bot-tp:8080`
 
-**First launch with the main bot's existing positions.** Use this instead of
-the fresh-account startup above when comparing exits on matched entries. On the
+**First launch with the main bot's existing positions (historical, +1.5R bot only).**
+`signal_bot.ops.fork_tp` refuses any config other than `trend_portfolio_tp15.toml`, so
+this no longer applies to the slot. It was used instead of the fresh-account startup
+above when comparing exits on matched entries. On the
 server, check out the approved release and run the fork with `tp` still disabled
 in `.env`:
 
