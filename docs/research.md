@@ -633,6 +633,31 @@ What it shows:
 * **Treat it as a hypothesis.** The 0.32 and 1.12 ATR cut-offs were read from data that
   includes the holdout year, so the holdout figure is not clean evidence.
 
+**Checked on unseen coins (8 December 2026).** The third bot at 1% with rules doubled, idea H
+off and on, both on $10,000 so idea H is the only difference, on the coin groups of the
+new-coin test (docs/new-coins-test.md), Jan 2021 to Nov 2026, every coin treated as
+listed (`scripts/research_idea_h_new_coins.py`, `docs/reports/idea-h-new-coins.json`):
+
+| Coins | Flat | Idea H | Worst drop, flat / idea H |
+|---|---|---|---|
+| Original 11 (tuned on) | +402.8% | +757.1% | -29.3% / -29.1% |
+| Group A, 12 unseen coins | -35.3%, halted Jan 2024 | -21.6%, halted Feb 2024 | -40.0% / -40.2% |
+| Group B, 5 unseen coins (from 2022) | +103.1% | +112.3% | -21.6% / -19.8% |
+| 8 of Group A (no UNI, HBAR, ICP, SHIB) | -12.8%, halted | -3.4%, halted | -40.8% / -40.6% |
+| 11 + those 8 | -3.2%, halted | +26.9%, halted | -40.3% / -40.7% |
+| 11 + Group A | -16.0%, halted | +15.2%, halted | -40.8% / -40.5% |
+| 11 + Groups A and B | -15.5%, halted | +93.2%, halted | -40.2% / -41.5% |
+
+* **Idea H was better on every set, including both unseen groups** (A and B are the two
+  independent checks; the other sets overlap them), with about the same worst drop. That is
+  evidence the gain is not only a fit to the 11 coins.
+* **The gain is from sizing, not better trades.** R per trade is about the same or slightly
+  lower with idea H (Group A -0.057R against -0.054R); the money comes from larger stakes on
+  strong breakouts and from sharing risk instead of refusing the last trade.
+* **It does not rescue weak coins.** Every set where flat sizing reached the 40% halt also
+  halted with idea H; on Group A idea H rose higher before the 2023 slide and so ended less
+  negative. The universe stays at the 11 coins.
+
 On 7 December 2026 the retired +1.5R paper bot's slot (`bot-tp`) was restarted on a fresh
 $5,000 account running `trend_portfolio_tp15_pause_h.toml`: the third bot's entries, exit
 and losing-streak pause, at 1% base risk with every rule doubled and idea H on
