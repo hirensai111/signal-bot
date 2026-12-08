@@ -658,6 +658,25 @@ listed (`scripts/research_idea_h_new_coins.py`, `docs/reports/idea-h-new-coins.j
   halted with idea H; on Group A idea H rose higher before the 2023 slide and so ended less
   negative. The universe stays at the 11 coins.
 
+**Skipping weak breakouts instead (8 December 2026).** Idea H risks 0.5% on breakouts at or
+below 0.32 ATR. A variant refuses those candidates and sizes the rest as idea H does. Same
+config and $10,000, Jan 2021 to Nov 2026 (`scripts/research_idea_h_skip_weak.py`,
+`docs/reports/idea-h-skip-weak.json`):
+
+| Coins | Idea H | Skip under 0.32 ATR | R per trade, idea H / skip |
+|---|---|---|---|
+| Original 11 | +757.1%, worst -29.1% | +848.4%, worst -28.3% | +0.108 / +0.154 |
+| Group A (unseen) | -21.6%, halted | +1.1%, halted | -0.057 / -0.018 |
+| Group B (unseen) | +112.3%, worst -19.8% | +94.6%, worst -22.0% | +0.132 / +0.152 |
+
+* **Weak breakouts are the weakest trades everywhere:** R per trade rose on all three sets.
+* **They still pay at half stake.** Skipping them made less on Group B with a deeper drop,
+  and on the 11 coins about 290 fewer trades deepened the Jan 2021 to Sep 2025 drop from
+  -20.5% to -25.1%. On Group A both versions still reached the 40% halt.
+* **Not adopted.** It helped on the 11 coins and split one for one on the unseen groups,
+  while idea H itself won on both; the 0.32 cut-off was also read from this data. Idea H
+  stays as it is.
+
 On 7 December 2026 the retired +1.5R paper bot's slot (`bot-tp`) was restarted on a fresh
 $5,000 account running `trend_portfolio_tp15_pause_h.toml`: the third bot's entries, exit
 and losing-streak pause, at 1% base risk with every rule doubled and idea H on
