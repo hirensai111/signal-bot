@@ -62,3 +62,66 @@ reported but don't decide this.
 * For live trading, a coin also has to exist on the exchange in use.
 
 Run with `python scripts/research_new_coins.py`. Results are added below after the run.
+
+## Results (run 8 Dec 2026)
+
+Full output: `docs/reports/new-coins-test.json`. Data for every coin ran to 30 Nov 2026;
+HBAR, ICP and 1000SHIB start at their first full month on Binance (Apr, Aug and Jun 2021).
+
+### Verdict: fails. The edge is much weaker on unseen coins
+
+| Rule (Group A, main exit, each coin alone) | Result | |
+|---|---|---|
+| 1. Average at least +0.05R per trade | +0.030R (95% range -0.032 to +0.092), 2,272 trades | Fail |
+| 2. At least 8 of 12 coins positive | 8 of 12 | Pass, just |
+| 3. Average above 0R at 1.5x costs | +0.016R | Pass |
+
+Adding coins to the bots: also fails. With the main bot at 1%, 11 + Group A made less than
+the 11 coins in both periods and its worst drop was 5.5 points deeper.
+
+### Each coin alone, R per trade after costs
+
+| Coins | Jan 2021 to Sep 2025 | Oct 2025 to Sep 2026 | Oct to Nov 2026 | Whole span | Coins positive |
+|---|---|---|---|---|---|
+| Original 11, main exit | +0.072 | +0.104 | +0.075 | **+0.077** | 9 / 11 |
+| Group A, main exit | +0.012 | +0.159 | -0.228 | **+0.030** | 8 / 12 |
+| Group B, main exit | +0.081 | +0.409 | -0.135 | +0.150 | 4 / 5 |
+| Original 11, +1.5R target | +0.071 | +0.000 | -0.078 | +0.054 | 8 / 11 |
+| Group A, +1.5R target | +0.010 | +0.030 | -0.104 | +0.010 | 7 / 12 |
+| Group B, +1.5R target | +0.040 | +0.227 | +0.073 | +0.089 | 5 / 5 |
+
+Group A coin by coin, main exit (trades, average R, total R): BCH 189 +0.08 +15, TRX 187
++0.08 +14, ETC 190 +0.10 +18, XLM 203 -0.07 -14, ATOM 188 -0.05 -9, NEAR 204 -0.02 -5, FIL
+184 +0.15 +28, UNI 197 +0.04 +8, AAVE 200 -0.07 -13, HBAR 189 +0.02 +4, ICP 154 +0.03 +4,
+1000SHIB 187 +0.10 +19.
+
+### One shared account, Jan 2021 to Nov 2026, every coin treated as listed
+
+| Bot | 11 coins | 11 + A | 11 + A + B |
+|---|---|---|---|
+| Main 0.5% | +78.8%, worst -16.7% | +2.1%, halted at -20% in May 2023 | +2.0%, halted May 2023 |
+| Third 0.5% | +34.8%, -17.3% | +3.3%, -20.4% | -6.5%, halted Jun 2023 |
+| Main 1% | +164.4%, -34.8% | -5.8%, halted at -40% in Jun 2023 | -6.6%, halted Jun 2023 |
+| Third 1%, rules doubled | +46.7%, -33.3% | -10.8%, -39.7% | -19.2%, halted Jun 2024 |
+| Pause + H | +179.7%, -28.1% | +128.9%, -33.3% | +128.9%, -38.0% |
+
+The simulator's halt is permanent, so a halted run stops trading; live, the bot would be
+checked and restarted. The drops before each halt are real: no single trade was abnormal
+(worst -1.1R), the extra coins filled the six slots with more weak trades through the
+2022 to 2023 chop.
+
+### What it means
+
+* The entry rules have a much smaller edge on coins they were never tuned on. Over Jan 2021
+  to Sep 2025 Group A averaged +0.012R per trade, about zero. Part of the original 11
+  coins' result is likely selection luck, and expectations for live trading should be
+  closer to the lower figure.
+* Group A did well in Oct 2025 to Sep 2026 (+0.159R) and badly in Oct to Nov 2026, so the
+  edge, where it exists, comes and goes with the market rather than with the coin.
+* Group B looked good (+0.150R), but it is five coins with two to three years of history,
+  mostly falling markets after listing, and it was set aside before the run as not part of
+  the verdict.
+* Adding coins is clearly harmful for the main bot and the third bot: more signals compete
+  for the same six slots and risk caps, and the extra trades are weaker. Pause + H held up
+  best but still made less, with deeper drops.
+* No change to the bots follows from this. The universe stays at the 11 coins.

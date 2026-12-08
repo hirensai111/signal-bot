@@ -22,7 +22,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from signal_bot.provenance import git_info
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from signal_bot.provenance import git_info  # noqa: E402
 from signal_bot.research.data import load_binance_vision
 from signal_bot.research.experiment import load_config
 from signal_bot.research.fill_model import CostModel, Sizing, simulate
@@ -166,7 +170,9 @@ def account(data: dict, rows: list) -> dict:
             run = run_portfolio(cfg, [data[s] for s in syms], start=START, end=END,
                                 respect_listing=False, _cache=cache)
             curve = pd.Series([e for _, e in run.curve], index=[utc(t) for t, _ in run.curve])
-            res: dict = {"trades": len(run.trades), "refusals": dict(run.refusals)}
+            res: dict = {"trades": len(run.trades), "refusals": dict(run.refusals),
+                         "halted": run.refusals.get("portfolio_drawdown_halt", 0) > 0,
+                         "last_entry": str(max((utc(t.signal_time) for t in run.trades), default=""))}
             for pname, (a, b) in PERIODS.items():
                 c = curve[(curve.index >= utc(a)) & (curve.index < utc(b))]
                 if len(c) > 1:
@@ -194,6 +200,7 @@ def verdict(alone: dict, acct: dict | None) -> dict:
         "2 >= 8 of 12 coins positive": a["coins_positive"] >= 8,
         "3 avg > 0 at 1.5x costs": a15["pooled"]["avg_r"] > 0,
     }
+    rules = {k: bool(v) for k, v in rules.items()}
     out: dict = {"rules": rules, "edge_holds": all(rules.values())}
     if acct:
         m = acct["main 1%"]
@@ -207,6 +214,7 @@ def verdict(alone: dict, acct: dict | None) -> dict:
             "beats 11 in 2025-10..2026-09": m["11+A"][hold]["ret_pct"] > m["11"][hold]["ret_pct"],
             "worst drop no more than 5 points deeper": worst("11+A") >= worst("11") - 5,
         }
+        add = {k: bool(v) for k, v in add.items()}
         out["add_rules"] = add
         out["add_coins"] = out["edge_holds"] and all(add.values())
     return out
