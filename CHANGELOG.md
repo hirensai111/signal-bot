@@ -26,6 +26,10 @@ strategy at 1%, replacing the +1.5R bot.
   database and paper checkpoint, empties both, and starts a fresh $5,000 account.
 
 ### Changed
+- **Research configs use Binance specs:** every `trend_portfolio*.toml` takes contract sizes,
+  position limits and listing dates from `signal_bot/research/binance_universe.json`
+  (`scripts/build_binance_universe.py`, Binance USD-M exchangeInfo) instead of Delta India.
+  Live and paper bots are unaffected: they read specs from their venue.
 - **`bot-tp`** runs `trend_portfolio_tp15_pause_h.toml` with `PAPER_INITIAL_EQUITY=5000`
   and its own `RISK_PCT_PER_TRADE=1.5`; label `Pause + H 1%` in Telegram, alerts and
   Grafana. The main, third and Binance demo bots are unchanged. Deployed on 7 Dec 2026.

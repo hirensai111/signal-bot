@@ -8,7 +8,7 @@ name = "trend_portfolio_1pct"
 version = "0.1.0"
 strategy = "trend_breakout"
 signal_config = "signal_bot/research/strategies/trend_breakout.toml"
-description = "Trend breakout 0.2.0 across the Delta India perpetual universe with shared equity: 1% risk per trade on marked-to-market equity, whole contracts, at most 6 positions, 6% total open risk, 4% correlation-adjusted risk, 3x gross leverage, 3 entries per bar, risk halved at 20% drawdown and entries stopped at 40% (every rule of trend_portfolio doubled)."
+description = "Trend breakout 0.2.0 across the Binance USD-M perpetual universe with shared equity: 1% risk per trade on marked-to-market equity, whole contracts, at most 6 positions, 6% total open risk, 4% correlation-adjusted risk, 3x gross leverage, 3 entries per bar, risk halved at 20% drawdown and entries stopped at 40% (every rule of trend_portfolio doubled)."
 
 [params]
 timeframe = "4h"
@@ -38,8 +38,8 @@ position_leverage = 5
 
 [universe]
 symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT", "ADAUSDT", "LINKUSDT", "LTCUSDT", "AVAXUSDT", "DOTUSDT"]
-venue = "delta_india"
-contracts = "signal_bot/research/delta_universe.json"
+venue = "binance_usdm"
+contracts = "signal_bot/research/binance_universe.json"
 respect_listing_dates = true
 
 [costs]

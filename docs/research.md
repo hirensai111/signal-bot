@@ -683,6 +683,33 @@ config and $10,000, Jan 2021 to Nov 2026 (`scripts/research_idea_h_skip_weak.py`
   11 coins and +0.8% (halted) on Group A from $10,000, Jan 2021 to Nov 2026, the same trades
   as the variant above. Only the forward test can judge it.
 
+**Binance contract specs instead of Delta (8 December 2026).** The bots will trade on Binance
+only, so the portfolio configs now take contract sizes, position limits and listing dates
+from `signal_bot/research/binance_universe.json` (built by `scripts/build_binance_universe.py`
+from Binance's public exchangeInfo: one contract is one lot step, as the live Binance
+adapter sizes). Same candles and rules, Delta specs against Binance specs:
+
+| Bot, $10,000 (Pause + H $5,000) | Jan 2021 to Sep 2025 | Holdout Oct 2025 to Sep 2026 | Whole, to Nov 2026 |
+|---|---|---|---|
+| Main 0.5% | +53.6% to +42.9% (worst -16.7% to -17.5%) | +14.8% to +15.0% | +78.8% to +67.0% |
+| Main 1%, rules doubled | +101.7% to +70.5% | +29.0% to +28.2% | +164.4% to +125.9% |
+| Third 0.5% | +124.5% to +123.8% | +5.9% to +6.0% | +142.1% to +134.8% |
+| Pause + H | +674.2% to +673.7% | +28.6% to +28.2% | +848.8% to +847.8% |
+
+* **The +1.5R bots barely move; the main bot loses about a fifth of its long-view gain.**
+  Delta's coarse contracts (100 DOGE, 1 SOL, 1 LINK) rounded positions down, which left room
+  under the main bot's tight 2% correlated-risk cap for 24 trades Binance's exact lot steps
+  no longer fit. Those 24 made +12.3R together (DOGE Apr 2021 +5.8R, ETH May 2024 +6.0R);
+  the 44 trades only Binance takes made -0.3R. It is luck in which trades fit, not a better
+  strategy, and it shows how sensitive the main bot's result is to admission order.
+* **The holdout year is unchanged** for every bot, within half a point.
+* **No listing-date window any more.** Every coin was listed on Binance by Sep 2020, before
+  the data starts, so the "development, listing dates respected" run now starts in Jan 2021
+  and is the same as the 2021-2025 run. Reports made before 8 Dec used Delta's dates
+  (development from Dec 2023) and Delta specs.
+* Binance's minimum order value (5-50 USDT) is recorded but not checked; at these account
+  sizes no trade is near it.
+
 **Stop and target in the same 4h candle (8 December 2026).** The simulator used to assume the
 stop came first whenever one 4h candle touched both. It now replays that candle on 1h candles,
 then 5m where cached (the original 11 coins to Sep 2026), narrowing to the first sub-candle

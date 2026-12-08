@@ -403,3 +403,26 @@ def test_a_halt_or_pause_still_refuses_weak_breakouts_for_that_reason():
     lim = PortfolioLimits(**H, min_breakout_strength=0.32)
     (a,) = admit(state(equity=7000.0, peak=10000.0), [cand("W", strength=0.1)], lim)
     assert a.reason.startswith("portfolio_drawdown_halt")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "trend_portfolio",
+        "trend_portfolio_1pct",
+        "trend_portfolio_tp15",
+        "trend_portfolio_tp15_pause",
+        "trend_portfolio_tp15_pause_h",
+    ],
+)
+def test_portfolio_configs_use_binance_contract_specs_for_every_coin(name):
+    from signal_bot.research.portfolio import load_universe
+
+    with open(f"signal_bot/research/strategies/{name}.toml", "rb") as fh:
+        cfg = tomllib.load(fh)
+    assert cfg["universe"]["venue"] == "binance_usdm"
+    assert cfg["universe"]["contracts"].endswith("binance_universe.json")
+    universe = load_universe(cfg["universe"]["contracts"])
+    assert set(cfg["universe"]["symbols"]) <= set(universe)
+    for s in cfg["universe"]["symbols"]:
+        assert universe[s].spec.contract_value > 0 and universe[s].listed_at is not None
