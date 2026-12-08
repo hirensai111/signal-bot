@@ -209,6 +209,42 @@ def load_binance_vision(
     )
 
 
+def finer_candles(ds: Dataset, cache_dir: str = "data/cache", intervals=("1h", "5m")):
+    """Finer candles for the fill model's same-bar exit check (see fill_model.step_trade).
+
+    Returns ``(start, end) -> [(interval, frame), ...]`` from coarse to fine.  The dataset's
+    own frame is used for its interval; other intervals come only from months already in the
+    Binance cache (nothing is downloaded), so a missing month just means less detail.
+    """
+
+    @functools.lru_cache(maxsize=32)
+    def month(interval: str, ym: str) -> pd.DataFrame | None:
+        path = Path(cache_dir) / "binance_vision" / ds.symbol / interval / f"{ds.symbol}-{interval}-{ym}.csv.gz"
+        if not path.exists():
+            return None
+        frame = pd.read_csv(path, index_col=0, parse_dates=True, compression="gzip")
+        frame.index = pd.to_datetime(frame.index, utc=True)
+        return frame
+
+    def get(start: pd.Timestamp, end: pd.Timestamp) -> list[tuple[str, pd.DataFrame]]:
+        out = []
+        for interval in intervals:
+            if interval == ds.interval:
+                frame = ds.frame
+            elif ds.synthetic:
+                continue
+            else:
+                frame = month(interval, start.strftime("%Y-%m"))
+            if frame is None or frame.empty:
+                continue
+            a, b = frame.index.searchsorted(start), frame.index.searchsorted(end)
+            if b > a:
+                out.append((interval, frame.iloc[a:b]))
+        return out
+
+    return get
+
+
 def load_csv(path: str, symbol: str, interval: str) -> Dataset:
     frame = _parse_kline_csv(Path(path).read_bytes())
     return Dataset(symbol, interval, frame, f"csv:{Path(path).name}")

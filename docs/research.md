@@ -677,6 +677,31 @@ config and $10,000, Jan 2021 to Nov 2026 (`scripts/research_idea_h_skip_weak.py`
   while idea H itself won on both; the 0.32 cut-off was also read from this data. Idea H
   stays as it is.
 
+**Stop and target in the same 4h candle (8 December 2026).** The simulator used to assume the
+stop came first whenever one 4h candle touched both. It now replays that candle on 1h candles,
+then 5m where cached (the original 11 coins to Sep 2026), narrowing to the first sub-candle
+that touched either; a candle that opened beyond one of them counts that one first. If even
+the finest candle touches both, the stop is still assumed and the trade is flagged in
+`trade.extra["same_bar_exit"]`. Trailing-stop trades have no target and are unaffected.
+
+How often it happened, third bot at 1% with rules doubled, $10,000, Jan 2021 to Nov 2026
+(return with the old stop-first rule, then with finer candles):
+
+| Coins | Flat 1% | Idea H | Idea H, skip under 0.32 ATR |
+|---|---|---|---|
+| Original 11 | 4 candles, 2 target first: +402.8% to +430.0% | 5, 3 target: +757.1% to +847.7% | 5, 3 target: +848.4% to +912.0% |
+| Group A | 3, 1 target: -35.3% to -35.8% | 2, 1 target: -21.6% to -21.6% | 3, 1 target, 1 still unclear on 1h: +1.1% to +0.8% |
+| Group B | 1, target: +103.1% to +108.2% | 1, target: +112.3% to +120.2% | 1, target: +94.6% to +101.9% |
+
+* About 1 exit in 300 to 400 is affected, and about half really reached the target first.
+  The returns move more than the count suggests because a late winner compounds: the DOGE
+  long of 22 Aug 2026 alone is +$2,000 on the idea H run.
+* Only one candle stayed unclear (AAVE, 27 Oct 2021, Group A, hourly data only).
+* The skip-weak comparison above is unchanged in direction: still ahead on the 11 coins and
+  Group A, still behind on Group B.
+* Reports in docs/reports for the +1.5R bots were made with the stop-first rule and slightly
+  understate them; the main bot's are unaffected.
+
 On 7 December 2026 the retired +1.5R paper bot's slot (`bot-tp`) was restarted on a fresh
 $5,000 account running `trend_portfolio_tp15_pause_h.toml`: the third bot's entries, exit
 and losing-streak pause, at 1% base risk with every rule doubled and idea H on

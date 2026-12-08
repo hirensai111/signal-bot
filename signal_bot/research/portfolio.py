@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from signal_bot.research import metrics as M
-from signal_bot.research.data import INTERVAL_MINUTES, Dataset
+from signal_bot.research.data import INTERVAL_MINUTES, Dataset, finer_candles
 from signal_bot.research.fill_model import (
     NO_TARGET,
     CostModel,
@@ -195,7 +195,7 @@ def run_portfolio(
             frame = frame_for(ds, params.timeframe)
             cache[key] = (
                 frame,
-                _Bars.of(frame),
+                _Bars.of(frame, finer_candles(ds)),
                 {t: n for n, t in enumerate(frame.index)},
                 {d.bar: d for d in trend_decisions(frame, params)},
             )
