@@ -97,18 +97,28 @@ Group A coin by coin, main exit (trades, average R, total R): BCH 189 +0.08 +15,
 
 ### One shared account, Jan 2021 to Nov 2026, every coin treated as listed
 
+Corrected on 8 Dec 2026. The first run gave the third bot and Pause + H the main bot's
+exits: `run_portfolio` cached each coin's decisions under a key without the strategy
+settings, and this script shares one cache across bots, so the +1.5R target configs reused
+the trailing-stop decisions. The key now includes the settings (with a test), and the rows
+below are from the rerun. The main bot rows, the coin-by-coin view and the verdict were
+not affected.
+
 | Bot | 11 coins | 11 + A | 11 + A + B |
 |---|---|---|---|
 | Main 0.5% | +78.8%, worst -16.7% | +2.1%, halted at -20% in May 2023 | +2.0%, halted May 2023 |
-| Third 0.5% | +34.8%, -17.3% | +3.3%, -20.4% | -6.5%, halted Jun 2023 |
+| Third 0.5% | +134.5%, -15.2% | -8.5%, halted at -20% in Jun 2023 | -9.1%, halted Jun 2023 |
 | Main 1% | +164.4%, -34.8% | -5.8%, halted at -40% in Jun 2023 | -6.6%, halted Jun 2023 |
-| Third 1%, rules doubled | +46.7%, -33.3% | -10.8%, -39.7% | -19.2%, halted Jun 2024 |
-| Pause + H | +179.7%, -28.1% | +128.9%, -33.3% | +128.9%, -38.0% |
+| Third 1%, rules doubled | +402.8%, -29.3% | -16.0%, halted at -40% in Dec 2023 | -15.5%, halted Mar 2024 |
+| Pause + H | +759.8%, -28.9% | +21.8%, halted at -40% in May 2024 | +113.1%, halted Oct 2026 |
+
+On the 11 coins, Jan 2021 to Sep 2025 matches the official reports: third bot at 0.5%
++121.5%, at 1% with rules doubled +367.9%, Pause + H +587.4% (on $5,000).
 
 The simulator's halt is permanent, so a halted run stops trading; live, the bot would be
 checked and restarted. The drops before each halt are real: no single trade was abnormal
-(worst -1.1R), the extra coins filled the six slots with more weak trades through the
-2022 to 2023 chop.
+(worst -1.35R), the extra coins filled the six slots with more weak trades through the
+2022 to 2024 chop.
 
 ### What it means
 
@@ -121,7 +131,8 @@ checked and restarted. The drops before each halt are real: no single trade was 
 * Group B looked good (+0.150R), but it is five coins with two to three years of history,
   mostly falling markets after listing, and it was set aside before the run as not part of
   the verdict.
-* Adding coins is clearly harmful for the main bot and the third bot: more signals compete
-  for the same six slots and risk caps, and the extra trades are weaker. Pause + H held up
-  best but still made less, with deeper drops.
+* Adding coins is clearly harmful for every bot: more signals compete for the same six
+  slots and risk caps, and the extra trades are weaker. With Group A added, all five
+  versions hit their drawdown halt; on the shared accounts the third bot and Pause + H
+  lost about -0.04R to -0.08R per Group A trade.
 * No change to the bots follows from this. The universe stays at the 11 coins.

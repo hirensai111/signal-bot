@@ -188,7 +188,9 @@ def run_portfolio(
     for ds in datasets:
         if ds.symbol not in universe:
             continue  # not a Delta perpetual: not tradable
-        key = ("frame", ds.symbol, ds.snapshot_id)
+        # the decisions depend on the strategy settings, so they are part of the key: a
+        # cache shared between configs must never hand one config another's exits
+        key = ("frame", ds.symbol, ds.snapshot_id, params)
         if key not in cache:
             frame = frame_for(ds, params.timeframe)
             cache[key] = (

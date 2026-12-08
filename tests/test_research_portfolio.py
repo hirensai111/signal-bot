@@ -209,3 +209,23 @@ def test_portfolio_criteria_are_json_booleans(tmp_path):
     assert x["windows"], "need 90-day windows for the window criterion to be computed"
     for c in json.loads(json.dumps(x, default=str))["criteria"]:
         assert isinstance(c["passed"], bool), c
+
+
+def test_a_shared_cache_keeps_each_configs_own_exits(tmp_path):
+    # the cache holds each coin's decisions; a config with a +1.5R target run after a
+    # trailing-stop config on the same cache must still get its own target exits
+    names = ["AAAUSDT", "BBBUSDT"]
+    trail = cfg_with_universe(tmp_path, names)
+    target = cfg_with_universe(tmp_path, names)
+    target["params"] = {**target["params"], "take_profit_r": 1.5, "trail_atr": 0.0}
+    sets = [data(n, seed, 9000) for seed, n in enumerate(names, start=3)]
+
+    def key(run):
+        return [(t.symbol, t.entry_time, t.exit_time, round(t.realized_r, 6)) for t in run.trades]
+
+    shared: dict = {}
+    run_portfolio(trail, sets, limits=LOOSE, _cache=shared)
+    after_trail = run_portfolio(target, sets, limits=LOOSE, _cache=shared)
+    alone = run_portfolio(target, sets, limits=LOOSE, _cache={})
+    assert key(after_trail) == key(alone)
+    assert key(alone) != key(run_portfolio(trail, sets, limits=LOOSE, _cache={}))
