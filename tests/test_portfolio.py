@@ -251,8 +251,10 @@ def test_idea_h_config_doubles_the_third_bot_and_adds_only_the_sizing_rules():
         "soft_risk_min",
         "soft_risk_max",
         "share_open_risk",
+        "min_breakout_strength",
     }
     assert h["portfolio"]["soft_sizing"] is True and h["portfolio"]["share_open_risk"] is True
+    assert h["portfolio"]["min_breakout_strength"] == h["portfolio"]["soft_strength_low"] == 0.32
     assert h["params"] == base["params"] and h["universe"] == base["universe"]
     assert h["costs"] == base["costs"] and h["signal_config"] == base["signal_config"]
     assert h["sizing"]["initial_equity"] == 5000.0
@@ -266,8 +268,13 @@ def test_new_sizing_rules_are_off_by_default_and_change_nothing():
     assert not limits.soft_sizing and not limits.share_open_risk
     pos = [OpenPosition(f"S{i}", "long", 10, 100, 100, 95) for i in range(4)]
     cands = [cand(f"N{i}", strength=s) for i, s in enumerate((0.1, 0.5, 1.0, 2.0))]
+    assert limits.min_breakout_strength == 0
     explicit = PortfolioLimits(
-        max_correlated_risk=1.0, soft_sizing=False, share_open_risk=False, soft_risk_max=9.0
+        max_correlated_risk=1.0,
+        soft_sizing=False,
+        share_open_risk=False,
+        soft_risk_max=9.0,
+        min_breakout_strength=0.0,
     )
     for st in (state(), state(positions=pos, corr=_zero_corr(8))):
         assert admit(st, cands, limits) == admit(st, cands, explicit)
@@ -376,3 +383,23 @@ def test_operator_caps_only_tighten_the_researched_limits():
     loose = apply_operator_caps(limits, {"risk_pct_per_trade": 1.0, "max_concurrent_positions": 9})
     assert loose == limits
     assert apply_operator_caps(limits, {}) == limits  # unset settings never apply
+
+
+def test_weak_breakouts_are_skipped_and_take_no_slot_or_share():
+    lim = PortfolioLimits(**H, min_breakout_strength=0.32, max_entries_per_bar=2)
+    cands = [cand("W", strength=0.31), cand("A", strength=0.32), cand("B", strength=1.5)]
+    out = {a.candidate.symbol: a for a in admit(state(), cands, lim)}
+    assert out["W"].accepted is False and out["W"].reason == "weak_breakout"
+    assert out["A"].accepted and out["B"].accepted  # 0.32 itself is kept; W used no slot
+    # without the rule W is taken at the 0.5x floor
+    plain = {a.candidate.symbol: a for a in admit(state(), cands, PortfolioLimits(**H, max_entries_per_bar=3))}
+    assert plain["W"].accepted and plain["W"].risk_fraction == pytest.approx(0.0025)
+    # the strong trades are sized as if the weak one never existed
+    alone = {a.candidate.symbol: a for a in admit(state(), cands[1:], PortfolioLimits(**H, max_entries_per_bar=2))}
+    assert out["A"].contracts == alone["A"].contracts and out["B"].contracts == alone["B"].contracts
+
+
+def test_a_halt_or_pause_still_refuses_weak_breakouts_for_that_reason():
+    lim = PortfolioLimits(**H, min_breakout_strength=0.32)
+    (a,) = admit(state(equity=7000.0, peak=10000.0), [cand("W", strength=0.1)], lim)
+    assert a.reason.startswith("portfolio_drawdown_halt")

@@ -119,7 +119,7 @@ with every account rule doubled and "idea H" risk sizing:
 | | Third bot (`bot-tp2`) | Second bot (`bot-tp`) |
 |---|---|---|
 | Strategy | `trend_portfolio_tp15_pause.toml` | `trend_portfolio_tp15_pause_h.toml`: the **same entries, exit and 48h loss pause** |
-| Risk per trade | flat 0.5% | **0.5%–1.5% by breakout strength** (1% base; 0.5× at ≤ 0.32 ATR beyond the channel, 1.5× at ≥ 1.12 ATR) |
+| Risk per trade | flat 0.5% | **0.5%–1.5% by breakout strength** (1% base; breakouts under 0.32 ATR beyond the channel are skipped since 8 Dec 2026, 0.5× just above, 1.5× at ≥ 1.12 ATR) |
 | Entries per 4h bar | 3 | 4, strongest first |
 | Open risk | 3%; a trade that does not fit is refused | 6%; a bar that asks for more than the room left is **shrunk pro rata** |
 | Other limits | 5% correlated, halve at 10% down, halt at 20% | 10% correlated, halve at 20% down, halt at 40% |
@@ -128,9 +128,10 @@ with every account rule doubled and "idea H" risk sizing:
 | Control room | `127.0.0.1:8082` | `127.0.0.1:8081` |
 | Telegram | tagged `[TP 1.5R + pause]`, send-only | tagged `[Pause + H 1%]`, send-only |
 
-The sizing rules are `soft_sizing` and `share_open_risk` in `[portfolio]`
-(`signal_bot/risk/portfolio.py`, rules 10 and 11); every other bot leaves them off and
-is unchanged. The bot sets `RISK_PCT_PER_TRADE=1.5` in compose because with soft sizing
+The sizing rules are `soft_sizing`, `share_open_risk` and `min_breakout_strength` in
+`[portfolio]` (`signal_bot/risk/portfolio.py`, rules 10 to 12); every other bot leaves them
+off and is unchanged. A skipped breakout is refused as `weak_breakout` and takes no slot or
+share of the open-risk room. The bot sets `RISK_PCT_PER_TRADE=1.5` in compose because with soft sizing
 that cap bounds the largest trade (1% × 1.5); the shared `.env` value would otherwise
 shrink the whole bot. The strength cut-offs were picked on 2021–2026 data that includes
 the holdout year, so only this forward test can judge it.

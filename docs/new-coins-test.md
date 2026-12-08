@@ -112,7 +112,9 @@ not affected.
 | Third 1%, rules doubled | +402.8%, -29.3% | -16.0%, halted at -40% in Dec 2023 | -15.5%, halted Mar 2024 |
 | Pause + H | +759.8%, -28.9% | +21.8%, halted at -40% in May 2024 | +113.1%, halted Oct 2026 |
 
-On the 11 coins, Jan 2021 to Sep 2025 matches the official reports: third bot at 0.5%
+The Pause + H rows are the config as it was on 8 Dec 2026, before it started skipping
+breakouts under 0.32 ATR, and use the old stop-first rule for a candle that touches both the
+stop and the target. On the 11 coins, Jan 2021 to Sep 2025 matches the official reports: third bot at 0.5%
 +121.5%, at 1% with rules doubled +367.9%, Pause + H +587.4% (on $5,000).
 
 The simulator's halt is permanent, so a halted run stops trading; live, the bot would be

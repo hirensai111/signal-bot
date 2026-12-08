@@ -44,6 +44,7 @@ def admit_skip_weak(state, candidates, limits):
 def main() -> None:
     cfg_h = load_config(R.PAUSE_H)
     cfg_h["sizing"]["initial_equity"] = 10_000.0
+    cfg_h["portfolio"]["min_breakout_strength"] = 0.0  # idea H as tested; the variant skips by hand
     sets = {"11": R.ORIGINAL, "A": R.GROUP_A, "B": R.GROUP_B}
     data = R.load_all(R.ORIGINAL + R.GROUP_A + R.GROUP_B)
     out: dict = {"meta": {"run_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

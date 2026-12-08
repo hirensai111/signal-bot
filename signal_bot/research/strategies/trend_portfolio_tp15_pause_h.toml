@@ -4,7 +4,9 @@
 #   * soft sizing: 0.5%-1.5% risk per trade by breakout strength (0.32 -> 1.12 ATR);
 #   * up to 4 new entries per 4h bar, strongest first;
 #   * proportional sharing: a bar whose trades ask for more than the open-risk room left
-#     has all of them scaled down pro rata instead of the weakest refused.
+#     has all of them scaled down pro rata instead of the weakest refused;
+#   * since 8 Dec 2026, breakouts weaker than 0.32 ATR are skipped instead of taken at the
+#     0.5% floor (min_breakout_strength; docs/research.md, "Skipping weak breakouts").
 # The soft-sizing cut-offs came from 2021-2026 data that includes the holdout, so this has
 # no out-of-sample result; it runs on paper next to the 0.5% flat third bot.
 # [params] must equal trend_breakout_tp15.toml (tests/test_portfolio.py checks).
@@ -12,7 +14,7 @@ name = "trend_portfolio_tp15_pause_h"
 version = "0.1.0"
 strategy = "trend_breakout"
 signal_config = "signal_bot/research/strategies/trend_breakout_tp15.toml"
-description = "Trend breakout with a fixed +1.5R take-profit and no trailing stop (trend_breakout_tp15) across the Delta India perpetual universe with shared equity: 1% base risk per trade on marked-to-market equity, sized 0.5%-1.5% by breakout strength, whole Delta contracts, at most 6 positions, 6% total open risk shared pro rata within a bar, 10% correlation-adjusted risk, a 48h pause after 5 losses in a row, 3x gross leverage, 4 entries per bar, risk halved at 20% drawdown and entries stopped at 40% (every account rule of trend_portfolio_tp15_pause doubled)."
+description = "Trend breakout with a fixed +1.5R take-profit and no trailing stop (trend_breakout_tp15) across the Delta India perpetual universe with shared equity: 1% base risk per trade on marked-to-market equity, sized 0.5%-1.5% by breakout strength with breakouts under 0.32 ATR skipped, whole Delta contracts, at most 6 positions, 6% total open risk shared pro rata within a bar, 10% correlation-adjusted risk, a 48h pause after 5 losses in a row, 3x gross leverage, 4 entries per bar, risk halved at 20% drawdown and entries stopped at 40% (every account rule of trend_portfolio_tp15_pause doubled)."
 
 [params]
 timeframe = "4h"
@@ -48,6 +50,7 @@ soft_strength_high = 1.12
 soft_risk_min = 0.5
 soft_risk_max = 1.5
 share_open_risk = true
+min_breakout_strength = 0.32
 
 [universe]
 symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT", "ADAUSDT", "LINKUSDT", "LTCUSDT", "AVAXUSDT", "DOTUSDT"]

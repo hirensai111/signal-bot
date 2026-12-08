@@ -44,6 +44,7 @@ SETS = {
 def main() -> None:
     idea_h = load_config(R.PAUSE_H)
     idea_h["sizing"]["initial_equity"] = 10_000.0
+    idea_h["portfolio"]["min_breakout_strength"] = 0.0  # idea H as tested, before the skip rule
     bots = {"flat": R.doubled(R.THIRD_05), "idea H": idea_h}
     data = R.load_all(R.ORIGINAL + R.GROUP_A + R.GROUP_B)
     out: dict = {"meta": {"run_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

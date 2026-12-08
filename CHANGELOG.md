@@ -6,6 +6,12 @@ The second paper bot's slot now forward-tests "idea H" risk sizing on the third 
 strategy at 1%, replacing the +1.5R bot.
 
 ### Added
+- **Minimum breakout strength** (portfolio rule 12, off by default): with
+  `min_breakout_strength`, candidates that broke out by less than that many ATR are refused
+  (`weak_breakout`) before slots and open-risk sharing are worked out.
+- **Same-candle exits decided from finer candles** (research simulator): when one 4h candle
+  touches both the stop and the target, it is replayed on 1h, then cached 5m candles;
+  still-unclear cases keep the stop and are flagged in `trade.extra["same_bar_exit"]`.
 - **Soft sizing** (portfolio rule 10, off by default): with `soft_sizing`, each trade risks
   `risk_per_trade` × 0.5–1.5 by breakout strength (`soft_strength_low` 0.32 to
   `soft_strength_high` 1.12 ATR). `RISK_PCT_PER_TRADE` then caps the largest trade.
@@ -23,6 +29,8 @@ strategy at 1%, replacing the +1.5R bot.
 - **`bot-tp`** runs `trend_portfolio_tp15_pause_h.toml` with `PAPER_INITIAL_EQUITY=5000`
   and its own `RISK_PCT_PER_TRADE=1.5`; label `Pause + H 1%` in Telegram, alerts and
   Grafana. The main, third and Binance demo bots are unchanged. Deployed on 7 Dec 2026.
+- **`trend_portfolio_tp15_pause_h`** skips breakouts under 0.32 ATR
+  (`min_breakout_strength = 0.32`) instead of taking them at the 0.5% floor (8 Dec 2026).
 
 ### Docs
 - **docs/research.md:** the December research (entry indicators, soft sizing, the

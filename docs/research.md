@@ -673,9 +673,15 @@ config and $10,000, Jan 2021 to Nov 2026 (`scripts/research_idea_h_skip_weak.py`
 * **They still pay at half stake.** Skipping them made less on Group B with a deeper drop,
   and on the 11 coins about 290 fewer trades deepened the Jan 2021 to Sep 2025 drop from
   -20.5% to -25.1%. On Group A both versions still reached the 40% halt.
-* **Not adopted.** It helped on the 11 coins and split one for one on the unseen groups,
-  while idea H itself won on both; the 0.32 cut-off was also read from this data. Idea H
-  stays as it is.
+* **Weaker evidence than idea H itself.** It helped on the 11 coins and split one for one
+  on the unseen groups, while idea H won on both; the 0.32 cut-off was also read from this
+  data. On the main bot (replay pages) it made less than idea H in the long view and on
+  development data.
+* **Adopted for the Pause + H paper bot on 8 December 2026** (owner's decision, with the
+  evidence above): `min_breakout_strength = 0.32` in `trend_portfolio_tp15_pause_h.toml`,
+  portfolio rule 12. With the finer-candle exit rule below, the config gives +912.0% on the
+  11 coins and +0.8% (halted) on Group A from $10,000, Jan 2021 to Nov 2026, the same trades
+  as the variant above. Only the forward test can judge it.
 
 **Stop and target in the same 4h candle (8 December 2026).** The simulator used to assume the
 stop came first whenever one 4h candle touched both. It now replays that candle on 1h candles,

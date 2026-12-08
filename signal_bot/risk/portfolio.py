@@ -40,6 +40,10 @@ Rules, applied to candidates in rank order (strongest breakout first, then symbo
 11. **Proportional sharing (optional).** With ``share_open_risk``, a bar whose strongest
    candidates ask for more than the open-risk room left has every candidate scaled down
    pro rata before rules 2-8 are applied one by one.  Off by default.
+12. **Minimum breakout strength (optional).** With ``min_breakout_strength`` above 0, a
+   candidate that broke out by less than that many ATR is refused (``weak_breakout``)
+   before rules 2-11, so it takes no slot and no share of the open-risk room.  Off (0)
+   by default.
 
 Every limit is a fraction of equity, so the rules scale with the account.
 """
@@ -88,6 +92,9 @@ class PortfolioLimits:
     # more risk than is left under max_open_risk, every candidate of that bar is scaled
     # down by (room left / risk asked) instead of the weakest being refused.
     share_open_risk: bool = False
+    # Minimum breakout strength (off at 0): candidates that broke out by less than this many
+    # ATR beyond the channel are refused before anything else is decided for the bar.
+    min_breakout_strength: float = 0.0
 
     @classmethod
     def from_mapping(cls, cfg: Mapping[str, Any] | None) -> PortfolioLimits:
@@ -275,6 +282,14 @@ def admit(
     risk_fraction = limits.risk_per_trade * (
         limits.drawdown_risk_scale if dd >= limits.drawdown_reduce - eps else 1.0
     )
+    weak: list[Admission] = []
+    if limits.min_breakout_strength > 0:
+        weak = [
+            Admission(c, False, "weak_breakout")
+            for c in ordered
+            if c.strength < limits.min_breakout_strength
+        ]
+        ordered = [c for c in ordered if c.strength >= limits.min_breakout_strength]
 
     share = _share(state, ordered, limits, risk_fraction)
     positions = list(state.positions)
@@ -340,7 +355,7 @@ def admit(
         )
         positions.append(OpenPosition(c.symbol, c.side, qty, c.entry, c.entry, c.stop))
         accepted_now += 1
-    return out
+    return out + weak
 
 
 def exposure_summary(state: PortfolioState, limits: PortfolioLimits) -> dict[str, Any]:
