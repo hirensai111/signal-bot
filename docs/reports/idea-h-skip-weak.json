@@ -1,0 +1,165 @@
+{
+ "meta": {
+  "run_at": "2026-12-08T13:00:07+00:00",
+  "git": {
+   "commit": "8ab03c2dcca128c6c60ad3f4d3c2d42c54efaca3",
+   "dirty": true,
+   "source": "git"
+  },
+  "span": [
+   "2021-01-01",
+   "2026-12-01"
+  ],
+  "cut_atr": 0.32
+ },
+ "11": {
+  "idea H": {
+   "trades": 1850,
+   "avg_r": 0.1077,
+   "win_pct": 45.5,
+   "halted": false,
+   "weak_candidates_refused": 0,
+   "final_equity": 85706.27,
+   "2021-01..2025-09": {
+    "ret_pct": 581.7,
+    "max_dd_pct": -20.5
+   },
+   "2025-10..2026-09": {
+    "ret_pct": 24.8,
+    "max_dd_pct": -29.1
+   },
+   "2026-10..2026-11": {
+    "ret_pct": 0.4,
+    "max_dd_pct": -13.2
+   },
+   "whole": {
+    "ret_pct": 757.1,
+    "max_dd_pct": -29.1
+   }
+  },
+  "skip weak": {
+   "trades": 1564,
+   "avg_r": 0.1543,
+   "win_pct": 47.4,
+   "halted": false,
+   "weak_candidates_refused": 888,
+   "final_equity": 94839.02,
+   "2021-01..2025-09": {
+    "ret_pct": 643.5,
+    "max_dd_pct": -25.1
+   },
+   "2025-10..2026-09": {
+    "ret_pct": 29.2,
+    "max_dd_pct": -28.3
+   },
+   "2026-10..2026-11": {
+    "ret_pct": -1.9,
+    "max_dd_pct": -15.5
+   },
+   "whole": {
+    "ret_pct": 848.4,
+    "max_dd_pct": -28.3
+   }
+  }
+ },
+ "A": {
+  "idea H": {
+   "trades": 966,
+   "avg_r": -0.0566,
+   "win_pct": 38.7,
+   "halted": true,
+   "weak_candidates_refused": 0,
+   "final_equity": 7836.16,
+   "2021-01..2025-09": {
+    "ret_pct": -21.6,
+    "max_dd_pct": -40.2
+   },
+   "2025-10..2026-09": {
+    "ret_pct": 0.0,
+    "max_dd_pct": 0.0
+   },
+   "2026-10..2026-11": {
+    "ret_pct": 0.0,
+    "max_dd_pct": 0.0
+   },
+   "whole": {
+    "ret_pct": -21.6,
+    "max_dd_pct": -40.2
+   }
+  },
+  "skip weak": {
+   "trades": 866,
+   "avg_r": -0.0175,
+   "win_pct": 40.3,
+   "halted": true,
+   "weak_candidates_refused": 1068,
+   "final_equity": 10110.02,
+   "2021-01..2025-09": {
+    "ret_pct": 1.1,
+    "max_dd_pct": -40.6
+   },
+   "2025-10..2026-09": {
+    "ret_pct": 0.0,
+    "max_dd_pct": 0.0
+   },
+   "2026-10..2026-11": {
+    "ret_pct": 0.0,
+    "max_dd_pct": 0.0
+   },
+   "whole": {
+    "ret_pct": 1.1,
+    "max_dd_pct": -40.6
+   }
+  }
+ },
+ "B": {
+  "idea H": {
+   "trades": 624,
+   "avg_r": 0.1319,
+   "win_pct": 46.0,
+   "halted": false,
+   "weak_candidates_refused": 0,
+   "final_equity": 21227.36,
+   "2021-01..2025-09": {
+    "ret_pct": 40.9,
+    "max_dd_pct": -19.8
+   },
+   "2025-10..2026-09": {
+    "ret_pct": 50.8,
+    "max_dd_pct": -18.1
+   },
+   "2026-10..2026-11": {
+    "ret_pct": -0.2,
+    "max_dd_pct": -9.2
+   },
+   "whole": {
+    "ret_pct": 112.3,
+    "max_dd_pct": -19.8
+   }
+  },
+  "skip weak": {
+   "trades": 519,
+   "avg_r": 0.1519,
+   "win_pct": 46.8,
+   "halted": false,
+   "weak_candidates_refused": 235,
+   "final_equity": 19462.95,
+   "2021-01..2025-09": {
+    "ret_pct": 45.1,
+    "max_dd_pct": -16.8
+   },
+   "2025-10..2026-09": {
+    "ret_pct": 37.6,
+    "max_dd_pct": -22.0
+   },
+   "2026-10..2026-11": {
+    "ret_pct": -2.6,
+    "max_dd_pct": -8.1
+   },
+   "whole": {
+    "ret_pct": 94.6,
+    "max_dd_pct": -22.0
+   }
+  }
+ }
+}

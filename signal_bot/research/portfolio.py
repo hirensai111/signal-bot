@@ -17,9 +17,9 @@ timeline and, at every bar close, applies exactly what live trading applies:
   listed it.
 
 Order of operations at each bar close *t*, identical to the live pipeline:
-open positions are stepped through bar *t* (exits, trail ratchet, time stops),
-equity is marked to the close, then that bar's decisions are ranked and
-admitted, and accepted trades enter at the next bar's open.
+open positions are stepped through bar *t* (exits, time stops) and trailing stops
+are ratcheted with bar *t*'s extreme, equity is marked to the close, then that bar's
+decisions are ranked and admitted, and accepted trades enter at the next bar's open.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from signal_bot.research import metrics as M
-from signal_bot.research.data import INTERVAL_MINUTES, Dataset
+from signal_bot.research.data import INTERVAL_MINUTES, Dataset, finer_candles
 from signal_bot.research.fill_model import (
     NO_TARGET,
     CostModel,
@@ -59,7 +59,7 @@ from signal_bot.risk.portfolio import (
     correlations_from_returns,
     log_returns,
 )
-from signal_bot.signals.trend import TrendParams, atr, trend_decisions
+from signal_bot.signals.trend import TrendParams, atr, trail_stop, trend_decisions
 
 UNIVERSE_FILE = Path(__file__).with_name("delta_universe.json")
 
@@ -149,6 +149,18 @@ class _Decision:
     take_profit: float | None = None
 
 
+def _ratchet_at_close(ot: OpenTrade, bars: _Bars, k: int) -> None:
+    """Move a trailing stop with bar *k* at its close, as the live trailing manager does.
+
+    ``step_trade`` applies bar *k*'s extreme only when it steps bar *k+1*, which gives the
+    same exits but leaves the stop one bar stale while the portfolio decides at the close of
+    *k*: open and correlated risk were overstated and entries live would take were refused.
+    Ratcheting here first is idempotent with that later update (``trail_stop`` never loosens).
+    """
+    ot.best = max(ot.best, bars.h[k]) if ot.long else min(ot.best, bars.lo[k])
+    ot.stop = trail_stop(ot.intent.side, ot.stop, ot.best, ot.intent.trail_distance)
+
+
 def run_portfolio(
     cfg: dict[str, Any],
     datasets: list[Dataset],
@@ -176,12 +188,14 @@ def run_portfolio(
     for ds in datasets:
         if ds.symbol not in universe:
             continue  # not a Delta perpetual: not tradable
-        key = ("frame", ds.symbol, ds.snapshot_id)
+        # the decisions depend on the strategy settings, so they are part of the key: a
+        # cache shared between configs must never hand one config another's exits
+        key = ("frame", ds.symbol, ds.snapshot_id, params)
         if key not in cache:
             frame = frame_for(ds, params.timeframe)
             cache[key] = (
                 frame,
-                _Bars.of(frame),
+                _Bars.of(frame, finer_candles(ds)),
                 {t: n for n, t in enumerate(frame.index)},
                 {d.bar: d for d in trend_decisions(frame, params)},
             )
@@ -237,6 +251,8 @@ def run_portfolio(
                     last_loss_at = t + bar  # known at this bar's close
                 else:
                     loss_streak = 0
+            elif ot.intent.trail_distance:
+                _ratchet_at_close(ot, s.bars, k)
         if not live:
             continue
         # 2. mark to market at the close of t
@@ -489,6 +505,8 @@ def evaluate_portfolio(
         if rets
         else None
     )
+    # the configured entry halt, not a fixed 20%: a config with doubled rules halts at 40%
+    halt = round(PortfolioLimits.from_mapping(cfg.get("portfolio")).drawdown_halt * 100, 6)
     criteria = [
         {"name": "At least 30 trades", "passed": summary["trades"] >= 30},
         {
@@ -497,7 +515,8 @@ def evaluate_portfolio(
         },
         {
             "name": "At least 60% of 90-day windows non-negative",
-            "passed": bool(win) and sum(w["return_pct"] >= 0 for w in win) / len(win) >= 0.6,
+            # bool(): the comparison yields numpy.bool_, which json.dumps(default=str) writes as "False"
+            "passed": bool(win) and bool(sum(w["return_pct"] >= 0 for w in win) / len(win) >= 0.6),
         },
         {
             "name": "Still profitable at 1.5x costs",
@@ -510,8 +529,9 @@ def evaluate_portfolio(
             "passed": pct is not None and pct >= 95,
         },
         {
-            "name": "Max drawdown within the 20% halt level",
-            "passed": summary["max_drawdown_pct"] is not None and summary["max_drawdown_pct"] > -20,
+            "name": f"Max drawdown within the {halt:g}% halt level",
+            "passed": summary["max_drawdown_pct"] is not None
+            and summary["max_drawdown_pct"] > -halt,
         },
     ]
     return {
