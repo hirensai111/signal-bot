@@ -412,3 +412,21 @@ async def test_governor_recheck_uses_the_planned_size(pipeline_env):
     huge.planned_contracts = Decimal("100000")
     ok, reason = await pipe.recheck(huge)
     assert not ok and reason in ("portfolio:max_open_risk", "portfolio:correlated_risk")
+
+
+async def test_governor_recheck_uses_persisted_breakout_strength(pipeline_env):
+    env = pipeline_env
+    pipe = env["pipe"]
+    pipe.limits = pipe.portfolio.limits = replace(env["limits"], min_breakout_strength=0.32)
+    env["clock"].set(env["last_close"] + timedelta(seconds=2))
+    for symbol, frame in env["frames"].items():
+        await pipe.handle_candle(klines(frame.iloc[-1:], symbol)[0])
+
+    queued = env["signal_q"].get_nowait()
+    async with env["factory"]() as session:
+        signal = await session.get(Signal, queued.id)
+    assert signal.pattern_features["strength"] >= 0.32
+    assert await pipe.recheck(signal) == (True, None)
+
+    signal.pattern_features = {**signal.pattern_features, "strength": 0.31}
+    assert await pipe.recheck(signal) == (False, "portfolio:weak_breakout")

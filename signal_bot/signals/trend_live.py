@@ -540,6 +540,7 @@ class TrendPipeline:
             signal.side,
             float(signal.entry),
             float(signal.stop_loss),
+            strength=float((signal.pattern_features or {}).get("strength", 0.0)),
             spec=spec,
             fixed_contracts=float(signal.planned_contracts) if signal.planned_contracts else None,
         )
