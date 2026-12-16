@@ -392,10 +392,16 @@ def test_weak_breakouts_are_skipped_and_take_no_slot_or_share():
     assert out["W"].accepted is False and out["W"].reason == "weak_breakout"
     assert out["A"].accepted and out["B"].accepted  # 0.32 itself is kept; W used no slot
     # without the rule W is taken at the 0.5x floor
-    plain = {a.candidate.symbol: a for a in admit(state(), cands, PortfolioLimits(**H, max_entries_per_bar=3))}
+    plain = {
+        a.candidate.symbol: a
+        for a in admit(state(), cands, PortfolioLimits(**H, max_entries_per_bar=3))
+    }
     assert plain["W"].accepted and plain["W"].risk_fraction == pytest.approx(0.0025)
     # the strong trades are sized as if the weak one never existed
-    alone = {a.candidate.symbol: a for a in admit(state(), cands[1:], PortfolioLimits(**H, max_entries_per_bar=2))}
+    alone = {
+        a.candidate.symbol: a
+        for a in admit(state(), cands[1:], PortfolioLimits(**H, max_entries_per_bar=2))
+    }
     assert out["A"].contracts == alone["A"].contracts and out["B"].contracts == alone["B"].contracts
 
 

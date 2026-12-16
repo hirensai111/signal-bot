@@ -53,9 +53,20 @@ def test_hourly_candles_show_the_stop_first():
 
 def test_five_minute_candles_split_an_hour_that_touched_both():
     h = hourly([[100, 108, 94, 100], [100, 101, 99, 100], [100, 101, 99, 100], [100, 101, 99, 100]])
-    m = frame([[100, 101, 99, 100]] * 3 + [[100, 108, 100, 107]] + [[107, 107, 94, 95]] + [[95, 96, 95, 96]] * 7,
-              T0 + pd.Timedelta(hours=4), "5min")
-    t = run(lambda s, e: [("1h", h[(h.index >= s) & (h.index < e)]), ("5m", m[(m.index >= s) & (m.index < e)])])
+    m = frame(
+        [[100, 101, 99, 100]] * 3
+        + [[100, 108, 100, 107]]
+        + [[107, 107, 94, 95]]
+        + [[95, 96, 95, 96]] * 7,
+        T0 + pd.Timedelta(hours=4),
+        "5min",
+    )
+    t = run(
+        lambda s, e: [
+            ("1h", h[(h.index >= s) & (h.index < e)]),
+            ("5m", m[(m.index >= s) & (m.index < e)]),
+        ]
+    )
     assert t.exit_reason == "tp"
     assert t.extra["same_bar_exit"]["by"] == "5m"
 
@@ -64,7 +75,10 @@ def test_still_ambiguous_at_the_finest_candle_assumes_the_stop_and_flags_it():
     h = hourly([[100, 108, 94, 100], [100, 101, 99, 100], [100, 101, 99, 100], [100, 101, 99, 100]])
     t = run(lambda s, e: [("1h", h[(h.index >= s) & (h.index < e)])])
     assert t.exit_reason == "sl"
-    assert t.extra["same_bar_exit"]["first"] == "stop" and t.extra["same_bar_exit"]["ambiguous"] == "1h"
+    assert (
+        t.extra["same_bar_exit"]["first"] == "stop"
+        and t.extra["same_bar_exit"]["ambiguous"] == "1h"
+    )
 
 
 def test_no_finer_data_assumes_the_stop_and_flags_it():

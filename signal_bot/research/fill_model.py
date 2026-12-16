@@ -157,7 +157,8 @@ class _Bars:
         qv = frame["quote_volume"].to_numpy(float)
         rng_bps = np.where(c > 0, (h - lo) / np.where(c > 0, c, 1) * 1e4, 0.0)
         idx = frame.index
-        step = pd.Timedelta(int(np.median(np.diff(idx.asi8)))) if len(idx) > 1 else None
+        # Unit-safe: newer pandas may store the index in s/us, so raw asi8 is not always ns.
+        step = pd.Timedelta((idx[1:] - idx[:-1]).median()) if len(idx) > 1 else None
         return cls(o, h, lo, c, qv, rng_bps, idx, step, finer)
 
     def __len__(self) -> int:
@@ -270,7 +271,9 @@ def open_trade(
     return trade, ot
 
 
-def _touches(frame: pd.DataFrame, long: bool, stop: float, target: float) -> tuple[np.ndarray, np.ndarray]:
+def _touches(
+    frame: pd.DataFrame, long: bool, stop: float, target: float
+) -> tuple[np.ndarray, np.ndarray]:
     lo, hi = frame["low"].to_numpy(float), frame["high"].to_numpy(float)
     if long:
         return lo <= stop, hi >= target
@@ -302,7 +305,7 @@ def _target_first(ot: OpenTrade, bars: _Bars, k: int, stop: float) -> bool:
         start = bars.idx[k]
         end = bars.idx[k + 1] if k + 1 < len(bars) else start + (bars.step or pd.Timedelta(0))
         finest = "4h" if bars.step is None else _label(bars.step)
-        for interval, frame in (bars.finer(start, end) if bars.finer else []):
+        for interval, frame in bars.finer(start, end) if bars.finer else []:
             sub = frame[(frame.index >= start) & (frame.index < end)]
             if sub.empty:
                 continue

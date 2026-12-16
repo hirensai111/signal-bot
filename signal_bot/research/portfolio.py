@@ -198,7 +198,9 @@ def run_portfolio(
     win_boost_hours = research.get("win_boost_hours", 48)
     win_boost_duration = None if win_boost_hours is None else pd.Timedelta(hours=win_boost_hours)
     boosted_limits = replace(limits, risk_per_trade=2 * limits.risk_per_trade)
-    no_fills = {(symbol, side, _ts(signal_time)) for symbol, side, signal_time in observed_entry_no_fills}
+    no_fills = {
+        (symbol, side, _ts(signal_time)) for symbol, side, signal_time in observed_entry_no_fills
+    }
     cost = CostModel(**cfg.get("costs", {})).scaled(cost_multiplier)
     uni_cfg = cfg.get("universe", {})
     universe = load_universe(uni_cfg.get("contracts"))
@@ -371,7 +373,12 @@ def run_portfolio(
                 d.trail_distance,
             )
             trade, ot = open_trade(
-                s.bars, d.bar, it, a.qty, cost, s.name,
+                s.bars,
+                d.bar,
+                it,
+                a.qty,
+                cost,
+                s.name,
                 observed_no_fill=(s.name, d.side, t) in no_fills,
             )
             trade.extra = {

@@ -219,7 +219,13 @@ def finer_candles(ds: Dataset, cache_dir: str = "data/cache", intervals=("1h", "
 
     @functools.lru_cache(maxsize=32)
     def month(interval: str, ym: str) -> pd.DataFrame | None:
-        path = Path(cache_dir) / "binance_vision" / ds.symbol / interval / f"{ds.symbol}-{interval}-{ym}.csv.gz"
+        path = (
+            Path(cache_dir)
+            / "binance_vision"
+            / ds.symbol
+            / interval
+            / f"{ds.symbol}-{interval}-{ym}.csv.gz"
+        )
         if not path.exists():
             return None
         frame = pd.read_csv(path, index_col=0, parse_dates=True, compression="gzip")
