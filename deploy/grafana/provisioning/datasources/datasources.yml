@@ -1,4 +1,10 @@
 apiVersion: 1
+# Grafana finds a provisioned datasource by name. When a name changes but the uid stays,
+# the old entry must be deleted first, or creating the new name fails on the uid and
+# Grafana stops at startup. Deletes run before the datasources below are created.
+deleteDatasources:
+  - name: Signal Bot DB (TP 1.5R)
+    orgId: 1
 datasources:
   - name: Prometheus
     uid: prometheus
@@ -27,7 +33,7 @@ datasources:
     secureJsonData:
       password: $GRAFANA_DB_PASSWORD
   # The second paper bot's database (compose profile "tp"); empty until that bot runs.
-  - name: Signal Bot DB (TP 1.5R)
+  - name: Signal Bot DB (Pause + H 1%)
     uid: signalbot-db-tp
     type: grafana-postgresql-datasource
     url: postgres:5432
@@ -47,6 +53,19 @@ datasources:
     user: grafana_ro
     jsonData:
       database: signal_bot_tp2
+      sslmode: disable
+      postgresVersion: 1600
+      maxOpenConns: 4
+    secureJsonData:
+      password: $GRAFANA_DB_PASSWORD
+  # The Binance demo bot's database (compose profile "bn"); empty until that bot trades.
+  - name: Signal Bot DB (Binance demo 1%)
+    uid: signalbot-db-bn
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: grafana_ro
+    jsonData:
+      database: signal_bot_bn
       sslmode: disable
       postgresVersion: 1600
       maxOpenConns: 4

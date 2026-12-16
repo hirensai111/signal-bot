@@ -274,19 +274,19 @@ Eleven single-symbol backtests, each with its own $10k and every signal taken, a
 | Drawdown | Risk halved at 10% from the equity peak; entries stop at 20% (governor breaker `portfolio_drawdown`) | Aggregate loss control |
 | Universe | Delta India perpetuals as listed (`research/delta_universe.json`), tradable only from each listing date | Delta listed BTC on 2023-12-18 and the others in April 2024 |
 
-The limits gate **new** entries. Open risk is measured from the current price to the current stop, and a 3 ATR trail on a winner can sit further from the price than the 2 ATR initial stop. Open risk therefore drifts above the entry limits as winners run: up to 5.6% (development) and 6.9% (holdout). No position is cut to bring it back, because that would be a different strategy.
+The limits gate **new** entries. Open risk is measured from the current price to the current stop, and a 3 ATR trail on a winner can sit further from the price than the 2 ATR initial stop. Open risk can therefore drift above the entry limits as winners run. Measured with the stop the live bot actually holds at each close, it peaked at 3.2% (development) and 3.0% (holdout). No position is cut to bring it back, because that would be a different strategy. (The 5.6% and 6.9% first reported here came from the stop-timing error described under *Correction* below.)
 
 In trend mode the 2.0 governor defaults are derived from these rules instead of being taken from the sweep era: 6 positions, -6R per day, 18 trades per day, a kill switch after 15 consecutive losses. The 2.0 defaults were 3 positions, -3R and 5 losses. A trend strategy that wins about 37% of trades loses five in a row routinely, so the 2.0 settings would have halted it repeatedly and capped it at 3 positions. Values an operator sets explicitly are kept when stricter.
 
 ### Portfolio results
 
-Each run uses the same frozen signal and the same pre-registered rules (commit `1653067`, config hash `875c250051698836`). The first two runs below cover the development period (2021-01..2025-09). The third is the holdout year: it is the third look at that year and the first at the portfolio level.
+Each run uses the same frozen signal and the same pre-registered rules (config hash `875c250051698836`). The figures below were regenerated at commit `bcbaaa0`, after the stop-timing correction. The first two runs cover the development period (2021-01..2025-09). The third is the holdout year: it was first run at the portfolio level as look 3, and this regeneration is logged as look 4.
 
 | Run | Trading period | Return | Max drawdown | Trades | R per trade (95% CI) | 90-day windows >= 0 | Random percentile | 11 backtests summed onto one account |
 |---|---|---|---|---|---|---|---|---|
-| Development, Delta listing dates | 2023-12-18..2025-09 | +25.1% (13.4%/yr, Sharpe 0.92) | -10.3% | 353 | +0.15 (-0.00 to +0.30) | 57% | 92 | +37.4% from 599 trades |
-| Development, every coin treated as listed since 2021 | 2021-01..2025-09 | +22.3% (4.3%/yr, Sharpe 0.39) | -18.7%, 1048-day drawdown | 1170 | +0.08 (0.00 to +0.17) | 53% | 94 | +64.9% from 1762 trades |
-| **Holdout** | 2025-10..2026-09 | **+3.4%** (Sharpe 0.24) | **-16.4%**, 313-day drawdown | 250 | +0.06 (-0.14 to +0.25) | 2 of 4 | 84 | +19.6% from 381 trades |
+| Development, Delta listing dates | 2023-12-18..2025-09 | +38.0% (19.8%/yr, Sharpe 1.22) | -8.1% | 380 | +0.19 (+0.03 to +0.34) | 71% (5 of 7) | 94 | +37.4% from 599 trades |
+| Development, every coin treated as listed since 2021 | 2021-01..2025-09 | +53.6% (9.5%/yr, Sharpe 0.68) | -16.7%, 790-day drawdown | 1199 | +0.11 (+0.03 to +0.20) | 63% | 100 | +64.9% from 1762 trades |
+| **Holdout** | 2025-10..2026-09 | **+14.8%** (Sharpe 0.90) | **-16.6%**, 237-day drawdown | 261 | +0.16 (-0.05 to +0.36) | 3 of 4 | 98 | +19.6% from 381 trades |
 
 * "Random percentile" is the share of 50 random-entry portfolios beaten. Those portfolios use the same portfolio rules, symbols, trade counts and ATR stop and trail geometry.
 * "11 backtests summed onto one account" is what treating the per-coin results as one portfolio would claim.
@@ -301,18 +301,32 @@ What it shows:
 
 * **Shared capital changes the answer.**
   * The holdout's per-coin results (+0.10R per trade across 11 coins, 7 profitable) summed to +19.6% on one account.
-  * Executed as one account the year made +3.4%, with a -16.4% drawdown that lasted most of the year.
-  * Breakouts arrive together: about 40% of decision bars had two or more candidates, up to 10. They are also correlated, so the correlation cap refused the most entries (134 in the holdout).
-* **Not validated.** Every run fails two criteria: at least 60% of 90-day windows non-negative, and beating 95% of random-entry portfolios.
-* **What it does have.**
-  * Expectancy has stayed positive in every run, but its interval includes zero.
-  * It beat 84-94% of random portfolios.
-  * With listing dates respected it still made money at 3x costs on development data. The holdout broke even between 2x and 3x costs (+1.7% at 2x, -0.5% at 3x).
+  * Executed as one account the year made +14.8%, with a -16.6% drawdown that lasted 237 days.
+  * Breakouts arrive together: 43% of decision bars in the holdout had two or more candidates. They are also correlated, so the correlation cap refused the most entries (141 in the holdout).
+* **Criteria.**
+  * The holdout and the all-coins development run pass all six criteria (`validated_candidate`).
+  * The development run with Delta listing dates fails one: it beat 94% of random-entry portfolios, not 95%.
+* **Why that is weaker than it sounds.**
+  * The holdout is no longer clean. Besides the logged looks, the exit-variant study below and later forward-test questions were all evaluated on this year.
+  * The holdout's expectancy interval still includes zero (-0.05 to +0.36R).
+  * The correction that produced these numbers moved results a lot through a few dozen extra entries. That shows how sensitive a portfolio of this size is to which trades get through.
+* **Costs.** With listing dates respected it still made +19.0% at 3x costs on development data. The holdout made +12.7% at 2x and +10.5% at 3x. The all-coins run turned negative at 3x (-10.4%).
 * **Two issues in my own first report.** Both were found and fixed before the final runs, and the superseded log entries are kept.
   * Windows and annual figures included 2021-2023, before Delta listed anything, which counted the flat curve as "non-negative" windows.
   * The independent-backtest comparison ignored listing dates.
 
-Forward paper trading is now the only clean test left. The trend portfolio is the default `STRATEGY_CONFIG` for exactly that; nothing here supports live trading.
+#### Correction (14 November 2026): trailing-stop timing
+
+The first portfolio reports (log entries of 2 November) were too pessimistic for the trailing-stop exit.
+
+* **Live:** the trailing manager moves the stop with bar *t* at its close, before the portfolio decides on that close's breakouts.
+* **The simulator:** it applied bar *t*'s extreme only when it stepped bar *t+1*. Exits were identical, but every portfolio decision saw each trailing stop one bar stale. Open and correlated risk were overstated, and entries the live bot would take were refused.
+* **Found by:** replaying the first forward-test days against the paper bot's decisions. Fixed in `bcbaaa0` (`research/portfolio.py`, `_ratchet_at_close`), with a test that pins the stop each decision sees.
+* **Before the fix** the three runs read +25.1% / +22.3% / +3.4% (353 / 1170 / 250 trades), and none passed the 90-day-window or random-portfolio criteria.
+* **What it affects:** the trailing exits only. The fixed-stop +1.5R exit (variant C below, the second paper bot) is unaffected.
+* The superseded log entries are kept.
+
+Forward paper trading is still the only clean test left. The trend portfolio is the default `STRATEGY_CONFIG` for exactly that; nothing here supports live trading.
 
 ### Exit variants (November 2026, after the holdout)
 
@@ -323,28 +337,33 @@ fourth look at it and none of these figures is out-of-sample.
 
 | Exit | 2021-01..2025-09 (all coins) | Development, Delta listing dates | Holdout 2025-10..2026-09 |
 |---|---|---|---|
-| A. 3 ATR trailing stop, no target (0.2.0) | +4.3%/yr, max DD -18.7%, 1170 trades, 37% wins | +13.4%/yr, -10.3% | +3.4%, -16.4% |
-| B. Target +1.5R, trailing until then | +7.9%/yr, -14.5%, 1489 trades, 38% | +16.2%/yr, -9.0% | +6.1%, -16.9% |
-| **C. Target +1.5R, fixed 2 ATR stop, no trailing** | **+9.1%/yr, -15.8%, 1390 trades, 45%** | **+18.6%/yr, -9.8%** | **+4.5%, -17.4%** |
-| D. Target +3R, trailing until then | +1.3%/yr, -17.6%, 1313 trades, 36% | +9.0%/yr, -9.3% | +5.5%, -16.7% |
+| **A. 3 ATR trailing stop, no target (0.2.0)** | **+9.5%/yr, max DD -16.7%, 1199 trades, 38% wins** | **+19.8%/yr, -8.1%** | **+14.8%, -16.6%** |
+| B. Target +1.5R, trailing until then | +7.6%/yr, -15.0%, 1524 trades, 38% | +16.4%/yr, -10.3% | +6.2%, -17.6% |
+| C. Target +1.5R, fixed 2 ATR stop, no trailing | +9.1%/yr, -15.8%, 1390 trades, 45% | +18.6%/yr, -9.8% | +4.5%, -17.4% |
+| D. Target +3R, trailing until then | +3.9%/yr, -17.3%, 1355 trades, 37% | +13.3%/yr, -7.8% | +17.2%, -17.1% |
+
+A, B and D were recomputed after the stop-timing correction (`bcbaaa0`); C has no trail
+and is unchanged. Before the correction the table read A +4.3%/yr, +13.4%/yr, +3.4% and
+B +7.9%/yr, +16.2%/yr, +6.1%, which made a +1.5R target look better in every period.
 
 What it shows:
 
-* **A +1.5R target beat the trailing-only exit in every period** (B and C), with similar
-  or smaller drawdowns. Per trade, B averages less than A (+0.069R vs +0.084R); the gain
-  comes from trades closing sooner (1.5-2.0 days vs 2.2), which frees position slots for
-  breakouts the portfolio rules otherwise refuse, and from banking moves that reach
-  +1.5R and then reverse.
-* **B and C swap places** across periods; neither is clearly better. C is simpler (no
-  stop amendments) and won on the two development views.
-* **+3R is the worst of both:** rarely reached, and it still cuts the big trends.
+* **The trailing-only exit (A) is level with or ahead of every alternative** on both
+  development views. Against C the gap is small (+9.5% vs +9.1%/yr, +19.8% vs +18.6%/yr)
+  and within noise. In the holdout A is far ahead of C (+14.8% vs +4.5%).
+* **The earlier finding was mostly the timing error.** A trailing stop one bar stale made
+  open risk look higher, so the portfolio refused entries; exits that close sooner (B, C)
+  freed slots and hid the cost. With the correction, B is worse than A everywhere.
+* **+3R (D) is mixed:** weakest on development data, best in the holdout year.
 
-Because these numbers come from data already seen, variant C is not promoted. It runs as
+Because these numbers come from data already seen, no variant is promoted. C runs as
 a **second paper bot** next to the unchanged 0.2.0 exit
 (`strategies/trend_portfolio_tp15.toml`, `take_profit_r = 1.5`, `trail_atr = 0`;
 docs/deployment.md, *Second paper bot*), so the forward test compares them on the same
 prices from the same day. The research code reproduces C exactly from that config
-(1390 trades, +9.1%/yr; 312 trades, +4.5% in the holdout).
+(1390 trades, +9.1%/yr; 312 trades, +4.5% in the holdout). That paper bot was retired
+on 7 December 2026 after 23 closed trades; the third bot keeps the +1.5R exit on paper
+(see *Risk sizing by breakout strength* below).
 
 ### Cooling-off pause (November 2026, after the holdout)
 
@@ -384,5 +403,357 @@ rule 9) counts consecutive closed trades with net P&L <= 0 and refuses new entri
 48 hours after the latest of them; research counts from the simulated closes and the live
 bot from its own `trade_results`. The repository's research runner reproduces the variant
 from that config (1342 trades, +18.3%/yr, max DD -10.8%; holdout 289 trades, +4.4%,
--15.3%); the small difference from the table is the stop-timing order the runner still
-uses.
+-15.3%); the small difference from the table is that the table replayed exits on
+5-minute candles, while the runner steps whole 4h bars.
+
+### The three paper bots (official reports, 16 November 2026)
+
+All three bots trade the same frozen breakout entries on the same 11 Delta perpetuals with
+0.5% risk per trade, $10,000 and the same portfolio rules, except where noted:
+
+| Bot | Config (hash) | Exit | Account rules that differ |
+|---|---|---|---|
+| 1. Main | `trend_portfolio.toml` (`875c2500…`) | 2 ATR stop, 3 ATR trailing stop, no target | – |
+| 2. +1.5R | `trend_portfolio_tp15.toml` (`f1999311…`) | Fixed 2 ATR stop, +1.5R target | – |
+| 3. +1.5R + pause | `trend_portfolio_tp15_pause.toml` (`6318e58e…`) | Same as bot 2 | Correlated risk 5% (not 2%); 48 h pause after 5 losses in a row |
+
+Bot 2 stopped paper trading on 7 December 2026; its slot (`bot-tp`) now runs a fourth
+config, `trend_portfolio_tp15_pause_h.toml` (see *Risk sizing by breakout strength*).
+
+Each was run through `scripts/research_portfolio.py` (6 criteria, cost sensitivity,
+90-day windows, 50 random-entry portfolios). Bot 1's reports were regenerated at `bcbaaa0`
+after the stop-timing correction; bots 2 and 3 at `39a0821`. Bots 2 and 3 were chosen
+**after** the holdout year had been seen, so their holdout runs (logged looks 5 and 6) are
+in-sample.
+
+| Bot | Period | Return | Per year | Max DD | Trades | Wins | R per trade (95% CI) | 90-day windows >= 0 | Random pct | Verdict |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Main | Development (Delta dates) | +38.0% | +19.8% | -8.1% | 380 | 40% | +0.19 (+0.03 to +0.34) | 71% | 94 | Not validated (random) |
+| Main | 2021-2025, all coins | +53.6% | +9.5% | -16.7% | 1199 | 38% | +0.11 (+0.03 to +0.20) | 63% | 100 | Validated candidate |
+| Main | Holdout | +14.8% | +14.9% | -16.6% | 261 | 36% | +0.16 (-0.05 to +0.36) | 75% | 98 | Validated candidate |
+| +1.5R | Development | +35.7% | +18.6% | -9.8% | 440 | 47% | +0.15 (+0.03 to +0.27) | 71% | 100 | Validated candidate |
+| +1.5R | 2021-2025, all coins | +50.9% | +9.1% | -15.8% | 1390 | 45% | +0.09 (+0.03 to +0.16) | 58% | 100 | Not validated (windows) |
+| +1.5R | Holdout | +4.4% | +4.5% | -17.4% | 312 | 43% | +0.04 (-0.10 to +0.18) | 50% | 74 | Not validated (windows, random) |
+| Pause | Development | +37.9% | +19.7% | -10.8% | 451 | 47% | +0.16 (+0.04 to +0.27) | 86% | 100 | Validated candidate |
+| Pause | 2021-2025, all coins | +121.5% | +18.3% | -10.8% | 1342 | 46% | +0.13 (+0.06 to +0.20) | 79% | 100 | Validated candidate |
+| Pause | Holdout | +4.4% | +4.4% | -15.3% | 289 | 44% | +0.06 (-0.08 to +0.21) | 75% | 76 | Not validated (random) |
+
+Costs: at 3x costs bot 1 still made +19.0% (development) and +10.5% (holdout); bot 2
++18.9% and -0.8%; bot 3 +8.6% and 0.0%.
+
+Lowest balance from $10,000 and the largest fall from a peak, in dollars:
+
+| Bot | Holdout | Development | 2021-2025 |
+|---|---|---|---|
+| Main | $10,000 (never below); -$2,139 | $9,801; -$1,148 | $9,669; -$1,934 |
+| +1.5R | $9,912; -$2,093 | $9,938; -$1,259 | $9,818; -$2,023 |
+| Pause | $9,797; -$1,767 | $9,938; -$1,294 | $9,818; -$2,091 |
+
+What it shows:
+
+* **In the holdout year the main bot is far ahead** (+14.8% vs +4.4% and +4.4%); on
+  development data all three are level (+36% to +38%). The main bot is the only one whose
+  rules were fixed before the holdout was run.
+* **Bot 3's long view (+121.5%) comes mostly from 2021-2022**, the years in which every
+  coin is treated as listed; its looser correlation limit lets it hold more same-direction
+  trades in those big trends. Delta-listed periods show no gain over bot 2.
+* **No bot fell more than $331 below its starting balance**, but each gave back about
+  $1,800-2,100 from a high at least once. A bad stretch at the very start would take the
+  account to about $8,000.
+
+### Account size, risk and leverage (November 2026, after the holdout)
+
+Questions from forward testing, answered with `research/portfolio.py` at the corrected
+timing. Run with in-memory variants of the configs above (scratch scripts, not in the
+repository). Every result is in-sample.
+
+**Margin actually used.** Across all bots and periods, margin locked at 5x averaged
+$360-440 (3-4% of the account) and peaked at $2,000-3,250 (17-22%); bot 3 peaked at $4,058.
+The bots were flat 25-35% of the time and held 1.5-1.8 positions on average.
+
+**Leverage (`position_leverage`).** Risk per trade fixes the position size, so leverage
+only changes margin and how close liquidation is. Higher leverage refuses more trades
+whose stop is beyond half the distance to liquidation:
+
+| Bot | Period | 5x (today) | 7x | 10x |
+|---|---|---|---|---|
+| Main | Holdout / development / 2021-2025 | +14.8% / +38.0% / +53.6% | +13.8% / +28.6% / +56.8% | +5.1% / +17.2% / +70.7% |
+| +1.5R | Holdout / development / 2021-2025 | +4.4% / +35.7% / +50.9% | +5.8% / +29.4% / +68.2% | +0.7% / +24.8% / +52.5% |
+
+On Delta-listed data higher leverage lowers returns; the 2021-2022 gain at 10x is from
+skipping wide-stop trades in an unusually volatile market. Lifting the 3x gross-notional
+cap changes nothing: peak gross leverage was about 1.1x.
+
+**Risk per trade.** On $10,000:
+
+| Bot | Period | 0.5% (today) | 1%, other limits unchanged | 1%, every rule doubled (6% / 4% risk caps, halve at 20%, halt at 40%) |
+|---|---|---|---|---|
+| Main | Holdout | +14.8%, DD -16.6% | +5.4%, **halted** | +29.0%, DD -31.5% |
+| Main | Development | +38.0%, -8.1% | +25.5%, -14.1% | +77.6%, -16.8% |
+| Main | 2021-2025 | +53.6%, -16.7% | +50.5%, -19.5% | +101.7%, -34.8% |
+| +1.5R | Holdout | +4.4%, -17.4% | +0.4%, **halted** | +6.6%, -32.9% |
+| +1.5R | Development | +35.7%, -9.8% | +35.1%, -11.6% | +82.5%, -19.2% |
+| +1.5R | 2021-2025 | +50.9%, -15.8% | +55.0%, -16.9% | +161.7%, -25.8% |
+| Pause | Holdout | +4.4%, -15.3% | – | +11.9%, -29.3% |
+| Pause | Development | +37.9%, -10.8% | – | +86.4%, -20.7% |
+| Pause | 2021-2025 | +121.5%, -10.8% | – | +367.8%, -20.9% |
+
+* 1% with today's limits leaves room for only about three positions and hits the 20% halt.
+* 1% with every rule doubled roughly doubles both profit and drawdown and never reached the
+  40% halt. Drawdowns of -30% to -35% are the price; a future drawdown twice as deep would
+  stop the bot at 40%.
+* Removing the 20% halt at 0.5% changes nothing: no run at 0.5% came near it.
+
+**Smaller account, same dollar trades.** Scaling every percentage rule by 10,000 / account
+keeps each trade at about $50. Profit in dollars stays close, but not equal: risk is a
+percentage of the current balance, the drawdown brakes are measured from the peak, and
+whole-contract rounding admits different trades.
+
+| Bot | $10,000 at 0.5% | $7,000, rules x10/7 | $5,000, rules x2 |
+|---|---|---|---|
+| Main (holdout / development / 2021-2025) | +$1,480 / +$3,801 / +$5,356 | +$1,396 / +$4,435 / +$3,018 | +$1,510 / +$3,880 / +$5,534 |
+| +1.5R | +$444 / +$3,567 / +$5,087 | +$334 / +$4,395 / +$5,437 | +$349 / +$3,788 / +$5,658 |
+| Pause | +$443 / +$3,793 / +$12,153 | +$319 / +$3,566 / +$14,572 | – |
+
+The main bot's $7,000 long view is lower because its 2022-2023 drawdown went to -26% and
+kept the risk-halving rule on for 41% of the period (21% at $10,000), through the best
+years. Removing the halving rule at $7,000 restored it (+$8,228) but made bot 2 lose $569
+and hit the halt in the holdout; moving it to 20% was worse than both. At $7,000 no bot
+went below $6,501. At 1% with every rule doubled, $7,000 and $10,000 give nearly the same
+percentages (7 of 9 runs within 3 points).
+
+**$1,000.** At 0.5% a trade risks about $5, below one SOL contract (1 SOL, about $6-10 of
+risk at a typical stop), so 27-141 SOL signals per period were skipped (plus some AVAX).
+Returns: main +11.5% / +33.6% / +46.1%, bot 2 +3.1% / +30.5% / +62.0%, bot 3 +6.7% /
++12.5% / +65.9%. At 1% (rules doubled) far fewer were skipped: main +25.4% / +82.9% /
++101.0%. A server costing about $140 a year needs roughly $1,400 at 10% a year to break
+even.
+
+### Exit and timing ideas tested on the main bot (November 2026, after the holdout)
+
+All on the corrected simulator, $10,000, 0.5% risk. Return for holdout / development /
+2021-2025:
+
+| Idea | Holdout | Development | 2021-2025 | Verdict |
+|---|---|---|---|---|
+| **Main bot as deployed** | **+14.8%** | **+38.0%** | **+53.6%** | – |
+| R-ladder exit: no trail; at +1.5R lock +1R, then +1R per further 1R | -1.5% | +15.7% | +37.6% | Worse: 150 full -1R losses vs 94; winners cut at +1R |
+| Trail 1.5 ATR, moved each 4h close | -3.6% | +10.9% | +4.7% | Worse: wins shrink to +0.8R, 33-77% more trades, fees up to nearly double |
+| Trail 1.5 ATR, moved every 5 minutes | -1.5% | +12.6% | -2.1% | Worse |
+| Trail 3 ATR, moved every hour | +17.6% | +33.4% | +53.9% | Mixed |
+| Trail 3 ATR, moved every 5 minutes | +25.9% | +34.3% | +56.8% | Mixed; would need intrabar stop management live |
+| Cooldown per coin after a winning trade, 1 / 3 / 7 / 14 / 30 days | +13.2 / +10.7 / +11.8 / +7.8 / +7.1% | +32.3 / +35.4 / +34.3 / +45.7 / +29.9% | +53.6 / +34.3 / -11.9 (halted) / +33.7 / +50.4% | No length helps consistently |
+| 48 h pause for the whole bot after a win of 2R+ / 3R+ | +13.7 / +12.3% | +27.8 / +35.0% | +26.5 / +35.6% | Worse |
+| 48 h pause for that coin after a win of 2R+ / 3R+ | +14.9 / +14.9% | +27.9 / +29.6% | +31.5 / +50.4% | Worse |
+| Correlated risk 5% | +12.9% | +39.6% | +46.6% | Mixed |
+| 48 h pause after 5 losses in a row | +26.8% | +11.5% | +18.7% | Worse on development data |
+| Both (bot 3's account rules) | +16.4% | +14.2% | +12.1% | Worse |
+
+The 5-minute trail used Binance 5-minute klines (checksum-verified, cached like the 1h
+data); within each 5-minute candle the stop is checked before the best price is updated.
+Run with the research timing reproduced exactly, the same code matched the main bot to the
+decimal.
+
+What it shows:
+
+* **The trailing exit's profit comes from a few large trends.** Rules that cut winners
+  sooner (a tighter trail, an R-ladder, pauses after wins) remove exactly those trades.
+* **Pauses after losses suit the +1.5R exit, not the trailing one.** The main bot wins 36-40%
+  of trades, so five losses in a row are routine, and its big winners often follow a run
+  of failed breakouts. Bot 2 wins about 45%, where five losses in a row more often mean a
+  choppy market.
+* **A faster-moving 3 ATR trail is the only idea that is not clearly worse**, and it is
+  better in two periods of three. It would need the live bot to manage stops intrabar
+  (or Delta's native trailing stop); it is not adopted on in-sample evidence.
+
+Bot 2's account under the same per-coin cooldown after a win: holdout +1.5% / +2.7% /
++2.1% / +0.4% / -0.4% and development +33.2% / +17.9% / +24.2% / +27.7% / +18.4% for 1 /
+3 / 7 / 14 / 30 days, against +4.4% and +35.7% without. Its trades right after a winning
+exit on the same coin were among its best (+0.40R average within 3 days), because the
++1.5R target leaves the rest of the trend for the next breakout.
+
+### Risk sizing by breakout strength: idea H (December 2026, after the holdout)
+
+A batch of tests on 7 December 2026, mostly on the third bot at **1% risk with every
+account rule doubled** (open risk 6%, correlated risk 10%, risk halved at 20% down, halt at
+40%), $10,000, 2021-01 to 2026-09. Everything here was chosen with the holdout year in
+view, so all of it is in-sample. The scripts ran outside the repo; the deployed config
+below reproduces the idea H column to the trade.
+
+What came before idea H:
+
+* **Entry indicators don't separate winners from losers.** Grouping trades by ADX,
+  efficiency ratio, choppiness, Bollinger width, ATR percentile, breakout distance in ATR,
+  recent failed breakouts and the BTC regime found nothing beyond chance.
+* **Skipping weak breakouts** (closes less than 0.32 ATR past the channel) helped a little,
+  but only at that exact cut-off. Too fragile to adopt.
+* **Soft sizing was the strongest single idea:** risk 0.5% when the close is 0.32 ATR or
+  less past the channel, 1.5% at 1.12 ATR or more, in a straight line between (a 1% base
+  scaled 0.5× to 1.5×). It beat flat 1% at about the same average risk, on $10,000 and on
+  $1,500.
+* **The refusals that protect, and the one that costs.** Trades refused by the open-risk,
+  correlated-risk and margin-buffer limits lose on average, so those limits stay. The
+  3-entries-per-bar cap refuses good trades on the third bot (listed dates: +101% with 3,
+  +153% with 4, +184% with no cap); it made no difference for the main bot, and 8 open
+  positions instead of 6 was worse for it.
+
+**Idea H** combines three rules: soft sizing; up to **4 new entries per 4h bar, strongest
+breakout first**; and, when a bar's best candidates together ask for more open risk than
+is left, **shrink them all by the same share** instead of refusing the last one. In code
+these are portfolio rules 10 and 11 (`soft_sizing`, `share_open_risk` in
+`risk/portfolio.py`, both off by default) plus `max_entries_per_bar = 4`.
+
+Return and worst drop, $10,000 at 1% with rules doubled (holdout / development / 2021-2025):
+
+| Bot | Variant | Holdout | Development | 2021-2025, all coins |
+|---|---|---|---|---|
+| Main | Flat 1% (as researched) | +29.0%, -31.5% | +77.6%, -16.8% | +101.7%, -34.8% |
+| Main | Soft sizing | +25.8%, -31.3% | +62.4%, -17.2% | +131.9%, -28.4% |
+| Main | Soft sizing, 4 per bar | +25.1%, -30.0% | +75.4%, -17.6% | +134.7%, -28.6% |
+| Main | **Idea H** | +25.1%, -30.4% | +73.0%, -17.6% | +178.6%, -28.8% |
+| Third | Flat 1% (as researched) | +11.9%, -29.3% | +86.4%, -20.7% | +367.8%, -20.9% |
+| Third | Soft sizing | +18.7%, -28.2% | +108.9%, -19.0% | +502.8%, -19.2% |
+| Third | Soft sizing, 4 per bar | +21.8%, -28.7% | +86.0%, -20.1% | +502.6%, -20.3% |
+| Third | **Idea H** | **+35.2%, -28.7%** | **+100.5%, -20.3%** | **+581.5%, -20.5%** |
+
+Trades for the third bot, flat / idea H: 288 / 316, 451 / 510, 1336 / 1484. On $1,500 the
+pattern is the same (third bot +9.7% / +73.5% / +338.7% flat against +31.6% / +94.9% /
++564.5% with idea H; main bot better only on the long view).
+
+What it shows:
+
+* **Idea H helped the third bot in every period and the main bot only in the long view.**
+  The main bot is slightly worse on development data and in the holdout year.
+* **Worst drops barely move.** Idea H trades more and sizes up on strong breakouts, but the
+  doubled account limits still cap the total at risk.
+* **Sharing is where the extra trades come from.** On the third bot's long view, 182 bars
+  had their candidates shrunk (to 0.33× on average) instead of the last one being refused.
+  Shrunk trades can fall below one contract on smaller accounts (147 such refusals on the
+  long view).
+* **Treat it as a hypothesis.** The 0.32 and 1.12 ATR cut-offs were read from data that
+  includes the holdout year, so the holdout figure is not clean evidence.
+
+**Checked on unseen coins (8 December 2026).** The third bot at 1% with rules doubled, idea H
+off and on, both on $10,000 so idea H is the only difference, on the coin groups of the
+new-coin test (docs/new-coins-test.md), Jan 2021 to Nov 2026, every coin treated as
+listed (`scripts/research_idea_h_new_coins.py`, `docs/reports/idea-h-new-coins.json`):
+
+| Coins | Flat | Idea H | Worst drop, flat / idea H |
+|---|---|---|---|
+| Original 11 (tuned on) | +402.8% | +757.1% | -29.3% / -29.1% |
+| Group A, 12 unseen coins | -35.3%, halted Jan 2024 | -21.6%, halted Feb 2024 | -40.0% / -40.2% |
+| Group B, 5 unseen coins (from 2022) | +103.1% | +112.3% | -21.6% / -19.8% |
+| 8 of Group A (no UNI, HBAR, ICP, SHIB) | -12.8%, halted | -3.4%, halted | -40.8% / -40.6% |
+| 11 + those 8 | -3.2%, halted | +26.9%, halted | -40.3% / -40.7% |
+| 11 + Group A | -16.0%, halted | +15.2%, halted | -40.8% / -40.5% |
+| 11 + Groups A and B | -15.5%, halted | +93.2%, halted | -40.2% / -41.5% |
+
+* **Idea H was better on every set, including both unseen groups** (A and B are the two
+  independent checks; the other sets overlap them), with about the same worst drop. That is
+  evidence the gain is not only a fit to the 11 coins.
+* **The gain is from sizing, not better trades.** R per trade is about the same or slightly
+  lower with idea H (Group A -0.057R against -0.054R); the money comes from larger stakes on
+  strong breakouts and from sharing risk instead of refusing the last trade.
+* **It does not rescue weak coins.** Every set where flat sizing reached the 40% halt also
+  halted with idea H; on Group A idea H rose higher before the 2023 slide and so ended less
+  negative. The universe stays at the 11 coins.
+
+**Skipping weak breakouts instead (8 December 2026).** Idea H risks 0.5% on breakouts at or
+below 0.32 ATR. A variant refuses those candidates and sizes the rest as idea H does. Same
+config and $10,000, Jan 2021 to Nov 2026 (`scripts/research_idea_h_skip_weak.py`,
+`docs/reports/idea-h-skip-weak.json`):
+
+| Coins | Idea H | Skip under 0.32 ATR | R per trade, idea H / skip |
+|---|---|---|---|
+| Original 11 | +757.1%, worst -29.1% | +848.4%, worst -28.3% | +0.108 / +0.154 |
+| Group A (unseen) | -21.6%, halted | +1.1%, halted | -0.057 / -0.018 |
+| Group B (unseen) | +112.3%, worst -19.8% | +94.6%, worst -22.0% | +0.132 / +0.152 |
+
+* **Weak breakouts are the weakest trades everywhere:** R per trade rose on all three sets.
+* **They still pay at half stake.** Skipping them made less on Group B with a deeper drop,
+  and on the 11 coins about 290 fewer trades deepened the Jan 2021 to Sep 2025 drop from
+  -20.5% to -25.1%. On Group A both versions still reached the 40% halt.
+* **Weaker evidence than idea H itself.** It helped on the 11 coins and split one for one
+  on the unseen groups, while idea H won on both; the 0.32 cut-off was also read from this
+  data. On the main bot (replay pages) it made less than idea H in the long view and on
+  development data.
+* **Adopted for the Pause + H paper bot on 8 December 2026** (owner's decision, with the
+  evidence above): `min_breakout_strength = 0.32` in `trend_portfolio_tp15_pause_h.toml`,
+  portfolio rule 12. With the finer-candle exit rule below, the config gives +912.0% on the
+  11 coins and +0.8% (halted) on Group A from $10,000, Jan 2021 to Nov 2026, the same trades
+  as the variant above. Only the forward test can judge it.
+
+**Binance contract specs instead of Delta (8 December 2026).** The bots will trade on Binance
+only, so the portfolio configs now take contract sizes, position limits and listing dates
+from `signal_bot/research/binance_universe.json` (built by `scripts/build_binance_universe.py`
+from Binance's public exchangeInfo: one contract is one lot step, as the live Binance
+adapter sizes). Same candles and rules, Delta specs against Binance specs:
+
+| Bot, $10,000 (Pause + H $5,000) | Jan 2021 to Sep 2025 | Holdout Oct 2025 to Sep 2026 | Whole, to Nov 2026 |
+|---|---|---|---|
+| Main 0.5% | +53.6% to +42.9% (worst -16.7% to -17.5%) | +14.8% to +15.0% | +78.8% to +67.0% |
+| Main 1%, rules doubled | +101.7% to +70.5% | +29.0% to +28.2% | +164.4% to +125.9% |
+| Third 0.5% | +124.5% to +123.8% | +5.9% to +6.0% | +142.1% to +134.8% |
+| Pause + H | +674.2% to +673.7% | +28.6% to +28.2% | +848.8% to +847.8% |
+
+* **The +1.5R bots barely move; the main bot loses about a fifth of its long-view gain.**
+  Delta's coarse contracts (100 DOGE, 1 SOL, 1 LINK) rounded positions down, which left room
+  under the main bot's tight 2% correlated-risk cap for 24 trades Binance's exact lot steps
+  no longer fit. Those 24 made +12.3R together (DOGE Apr 2021 +5.8R, ETH May 2024 +6.0R);
+  the 44 trades only Binance takes made -0.3R. It is luck in which trades fit, not a better
+  strategy, and it shows how sensitive the main bot's result is to admission order.
+* **The holdout year is unchanged** for every bot, within half a point.
+* **No listing-date window any more.** Every coin was listed on Binance by Sep 2020, before
+  the data starts, so the "development, listing dates respected" run now starts in Jan 2021
+  and is the same as the 2021-2025 run. Reports made before 8 Dec used Delta's dates
+  (development from Dec 2023) and Delta specs.
+* Binance's minimum order value (5-50 USDT) is recorded but not checked; at these account
+  sizes no trade is near it.
+
+**Stop and target in the same 4h candle (8 December 2026).** The simulator used to assume the
+stop came first whenever one 4h candle touched both. It now replays that candle on 1h candles,
+then 5m where cached (the original 11 coins to Sep 2026), narrowing to the first sub-candle
+that touched either; a candle that opened beyond one of them counts that one first. If even
+the finest candle touches both, the stop is still assumed and the trade is flagged in
+`trade.extra["same_bar_exit"]`. Trailing-stop trades have no target and are unaffected.
+
+How often it happened, third bot at 1% with rules doubled, $10,000, Jan 2021 to Nov 2026
+(return with the old stop-first rule, then with finer candles):
+
+| Coins | Flat 1% | Idea H | Idea H, skip under 0.32 ATR |
+|---|---|---|---|
+| Original 11 | 4 candles, 2 target first: +402.8% to +430.0% | 5, 3 target: +757.1% to +847.7% | 5, 3 target: +848.4% to +912.0% |
+| Group A | 3, 1 target: -35.3% to -35.8% | 2, 1 target: -21.6% to -21.6% | 3, 1 target, 1 still unclear on 1h: +1.1% to +0.8% |
+| Group B | 1, target: +103.1% to +108.2% | 1, target: +112.3% to +120.2% | 1, target: +94.6% to +101.9% |
+
+* About 1 exit in 300 to 400 is affected, and about half really reached the target first.
+  The returns move more than the count suggests because a late winner compounds: the DOGE
+  long of 22 Aug 2026 alone is +$2,000 on the idea H run.
+* Only one candle stayed unclear (AAVE, 27 Oct 2021, Group A, hourly data only).
+* The skip-weak comparison above is unchanged in direction: still ahead on the 11 coins and
+  Group A, still behind on Group B.
+* Reports in docs/reports for the +1.5R bots were made with the stop-first rule and slightly
+  understate them; the main bot's are unaffected.
+
+On 7 December 2026 the retired +1.5R paper bot's slot (`bot-tp`) was restarted on a fresh
+$5,000 account running `trend_portfolio_tp15_pause_h.toml`: the third bot's entries, exit
+and losing-streak pause, at 1% base risk with every rule doubled and idea H on
+(docs/deployment.md, *Second paper bot*). The research code with that config reproduces
+the table above exactly on $10,000 (+581.52% / +100.55% / +35.21%; 1484 / 510 / 316
+trades) and gives +587.2% / +99.8% / +35.5% on $5,000. Judge it against the third bot
+(flat 0.5%) in R and percent, not dollars: same signals and exit, different sizing.
+
+Official reports for that config (`trend_portfolio_tp15_pause_h.toml`, `23bc0e92…`,
+$5,000, `scripts/research_portfolio.py`, 50 random-entry portfolios, 8 December 2026).
+The holdout run is logged look 7. All three pass the six criteria, but the rules were
+picked with every period in view, so this is not a validation:
+
+| Period | Return | Per year | Max DD | Trades | Wins | R per trade (95% CI) | 90-day windows >= 0 | Random pct | At 3x costs |
+|---|---|---|---|---|---|---|---|---|---|
+| Development (Delta dates) | +99.8% | +47.4% | -20.2% | 512 | 46% | +0.10 (-0.01 to +0.21) | 71% | 100 | +29.8% |
+| 2021-2025, all coins | +587.2% | +50.1% | -20.4% | 1481 | 46% | +0.12 (+0.06 to +0.18) | 79% | 100 | +189.2% |
+| Holdout | +35.5% | +35.6% | -28.6% | 316 | 45% | +0.09 (-0.05 to +0.23) | 75% | 98 | +17.8% |
+
+The R per trade is close to the third bot's at 0.5% (+0.06 to +0.16); the higher returns
+come from larger, more frequent trades and the doubled account limits, which also
+double the drops.

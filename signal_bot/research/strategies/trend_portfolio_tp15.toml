@@ -6,7 +6,7 @@ name = "trend_portfolio_tp15"
 version = "0.1.0"
 strategy = "trend_breakout"
 signal_config = "signal_bot/research/strategies/trend_breakout_tp15.toml"
-description = "Trend breakout with a fixed +1.5R take-profit and no trailing stop (trend_breakout_tp15) across the Delta India perpetual universe with shared equity: 0.5% risk per trade on marked-to-market equity, whole Delta contracts, at most 6 positions, 3% total open risk, 2% correlation-adjusted risk, 3x gross leverage, 3 entries per bar, risk halved at 10% drawdown and entries stopped at 20%."
+description = "Trend breakout with a fixed +1.5R take-profit and no trailing stop (trend_breakout_tp15) across the Binance USD-M perpetual universe with shared equity: 0.5% risk per trade on marked-to-market equity, whole Binance lot steps, at most 6 positions, 3% total open risk, 2% correlation-adjusted risk, 3x gross leverage, 3 entries per bar, risk halved at 10% drawdown and entries stopped at 20%."
 
 [params]
 timeframe = "4h"
@@ -37,8 +37,8 @@ position_leverage = 5
 
 [universe]
 symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT", "ADAUSDT", "LINKUSDT", "LTCUSDT", "AVAXUSDT", "DOTUSDT"]
-venue = "delta_india"
-contracts = "signal_bot/research/delta_universe.json"
+venue = "binance_usdm"
+contracts = "signal_bot/research/binance_universe.json"
 respect_listing_dates = true
 
 [costs]

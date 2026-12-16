@@ -110,22 +110,47 @@ It builds the image, runs the preflight, restarts the bot and appends to
 `deploy-history.log`. Data, `.env` and backups are kept. On restart, reconciliation
 and the trailing-stop re-derivation restore open positions' stops.
 
-## Second paper bot (fixed +1.5R exit)
+## Second paper bot (third bot's strategy at 1%, idea-H risk sizing)
 
-An optional second bot forward-tests one exit variant next to the main bot, on the same
-live prices from the same day:
+Until December 2026 this slot ran the +1.5R exit variant (`trend_portfolio_tp15.toml`).
+It now runs the third bot's strategy on a fresh $5,000 paper account at 1% base risk,
+with every account rule doubled and "idea H" risk sizing:
 
-| | Main bot (`bot`) | Second bot (`bot-tp`) |
+| | Third bot (`bot-tp2`) | Second bot (`bot-tp`) |
 |---|---|---|
-| Strategy | `trend_portfolio.toml`: 2 ATR stop, 3 ATR trailing stop, no target | `trend_portfolio_tp15.toml`: the **same entries**, 2 ATR fixed stop, **take profit at +1.5R**, no trailing |
-| Portfolio rules | 0.5% risk per trade, 6 positions, 3% / 2% risk limits, drawdown brakes | identical |
-| Paper account | $10,000 | its own $10,000 |
-| Database / state | `signal_bot`, volume `botdata` | `signal_bot_tp` (created by `db-roles`), volume `botdata-tp` |
-| Control room | `127.0.0.1:8080` | `127.0.0.1:8081` |
-| Telegram | answers `/status` | same chat, every message tagged `[TP 1.5R]`, send-only |
+| Strategy | `trend_portfolio_tp15_pause.toml` | `trend_portfolio_tp15_pause_h.toml`: the **same entries, exit and 48h loss pause** |
+| Risk per trade | flat 0.5% | **0.5%–1.5% by breakout strength** (1% base; breakouts under 0.32 ATR beyond the channel are skipped since 8 Dec 2026, 0.5× just above, 1.5× at ≥ 1.12 ATR) |
+| Entries per 4h bar | 3 | 4, strongest first |
+| Open risk | 3%; a trade that does not fit is refused | 6%; a bar that asks for more than the room left is **shrunk pro rata** |
+| Other limits | 5% correlated, halve at 10% down, halt at 20% | 10% correlated, halve at 20% down, halt at 40% |
+| Paper account | $10,000 | its own $5,000 (`PAPER_INITIAL_EQUITY`) |
+| Database / state | `signal_bot_tp2`, volume `botdata-tp2` | `signal_bot_tp` (created by `db-roles`), volume `botdata-tp` |
+| Control room | `127.0.0.1:8082` | `127.0.0.1:8081` |
+| Telegram | tagged `[TP 1.5R + pause]`, send-only | tagged `[Pause + H 1%]`, send-only |
 
-Why this variant: see docs/research.md, *Exit variants*. It was chosen after the holdout
-year had been seen, so only this forward test can judge it.
+The sizing rules are `soft_sizing`, `share_open_risk` and `min_breakout_strength` in
+`[portfolio]` (`signal_bot/risk/portfolio.py`, rules 10 to 12); every other bot leaves them
+off and is unchanged. A skipped breakout is refused as `weak_breakout` and takes no slot or
+share of the open-risk room. The bot sets `RISK_PCT_PER_TRADE=1.5` in compose because with soft sizing
+that cap bounds the largest trade (1% × 1.5); the shared `.env` value would otherwise
+shrink the whole bot. The strength cut-offs were picked on 2021–2026 data that includes
+the holdout year, so only this forward test can judge it.
+
+**Switching the slot from the +1.5R bot (once, December 2026).** Run the reset instead of
+`deploy/update.sh` for that release, with `tp` in `COMPOSE_PROFILES`:
+
+```bash
+cd /opt/signal-bot && sudo bash deploy/reset-paper-tp.sh <git sha> --delete-old-history
+```
+
+It builds and runs preflight first, then stops `bot-tp`, saves its database and paper
+checkpoint to `backups/paper-reset-tp-<stamp>/` (`signal_bot_tp.dump`,
+`paper_state_tp.json`, `reset.json`), drops and recreates `signal_bot_tp`, deletes the
+checkpoint, and starts every bot on the new image. The other bots keep their data. If it
+fails after stopping `bot-tp`, that bot stays stopped and the snapshot is kept.
+
+The +1.5R bot's original setup, for reference: the main bot's entries with a 2 ATR fixed
+stop and a +1.5R target (docs/research.md, *Exit variants*).
 
 **Turn it on** (once, on the server):
 
@@ -145,7 +170,7 @@ of memory.
 - Control rooms: `https://<server>.<tailnet>.ts.net:8443` (main) and `:8444` (second).
 - Grafana: the **Bot** selector at the top switches every metric and log panel; set
   **Trade database** to the matching database for the trade-performance panels.
-- Alerts are per bot. Telegram alerts about the second bot start with `[TP 1.5R bot]`.
+- Alerts are per bot. Telegram alerts about the second bot start with `[Pause + H 1% bot]`.
   Prometheus finds the second bot by its container name, so while it is stopped it has
   no target and raises no "bot down" alert. Docker restarts it if it crashes.
 - Backups include `signal_bot_tp-<stamp>.dump` and `paper_state_tp-<stamp>.json`;
@@ -153,8 +178,10 @@ of memory.
 - Soak report for the second bot:
   `sudo docker compose exec bot-tp python -m signal_bot.ops.soak --prometheus http://prometheus:9090 --instance bot-tp:8080`
 
-**First launch with the main bot's existing positions.** Use this instead of
-the fresh-account startup above when comparing exits on matched entries. On the
+**First launch with the main bot's existing positions (historical, +1.5R bot only).**
+`signal_bot.ops.fork_tp` refuses any config other than `trend_portfolio_tp15.toml`, so
+this no longer applies to the slot. It was used instead of the fresh-account startup
+above when comparing exits on matched entries. On the
 server, check out the approved release and run the fork with `tp` still disabled
 in `.env`:
 
@@ -239,6 +266,79 @@ trade database. Alerts start with `[TP 1.5R + pause bot]`. Backups add
 **Turn it off:** set `COMPOSE_PROFILES=tp` in `.env` and run
 `sudo docker compose --profile tp2 stop bot-tp2`. Its database and volume are kept.
 
+## Binance demo bot (main strategy at 1% risk on Binance futures demo trading)
+
+An optional fourth bot runs the **main strategy at 1% risk** (`trend_portfolio_1pct.toml`:
+every account rule doubled, as backtested in docs/research.md) with real orders on
+**Binance USD-M futures demo trading** (`demo-fapi.binance.com`, practice funds). It is the first test of
+the order path on a real exchange: fills, slippage, the stop orders, moving the stop, and
+the account stream. Signals still come from production Binance market data, exactly as for
+the paper bots.
+
+| | Main paper bot (`bot`) | Binance demo bot (`bot-bn`) |
+|---|---|---|
+| Orders | simulated on Delta's live books | real orders on Binance futures **demo** |
+| Strategy | `trend_portfolio.toml`, 0.5% risk | `trend_portfolio_1pct.toml`: same entries and exit, 1% risk, 6% / 4% risk caps, risk halved at 20% down, halt at 40% |
+| Account | $10,000 paper | the demo account's USDT (single-asset mode; about $5,000) |
+| Database / state | `signal_bot`, `botdata` | `signal_bot_bn`, `botdata-bn` |
+| Control room | `127.0.0.1:8080` | `127.0.0.1:8083` |
+| Telegram | answers `/status` | tagged `[Binance demo 1%]`, send-only |
+
+`BINANCE_TRADE_MODE=demo` is pinned in `docker-compose.yml`, not read from `.env`, and
+production would still need `LIVE_TRADING_ACKNOWLEDGED=true`.
+
+How orders map onto Binance (`execution/binance_adapter.py`): one-way position mode and
+isolated margin; the entry is an IOC limit order; as soon as it fills, a `STOP_MARKET`
+(and for +1.5R strategies a `TAKE_PROFIT_MARKET`) conditional order with `closePosition`
+is placed; moving the trailing stop places the new stop **before** cancelling the old one;
+leftover conditional orders are cancelled when a position goes flat and before the next
+entry on that coin.
+
+**1. Keys.** On `demo.binance.com` open *API management*, create a key with futures
+trading enabled (no withdrawals), and add it to `.env` on the server:
+
+```bash
+cd /opt/signal-bot && sudo nano .env
+# BINANCE_FUTURES_API_KEY=...
+# BINANCE_FUTURES_API_SECRET=...
+```
+
+**2. Read-only check** (no orders): connectivity, the 11 coins' trading rules, the demo
+balance, demo prices against production, and which user-stream path connects.
+
+```bash
+cd /opt/signal-bot && sudo docker compose run --rm --no-deps bot python -m signal_bot.binance.client --check
+```
+
+It needs `"auth": "ok"`, all 11 coins under `tradable`, `basis_pct` within about 0.1%
+(the engine refuses entries when the venue is more than 0.15% from the signal price), and
+a `user_stream` entry with `"connected": true`. If only the `/ws/` path connects, add
+`BINANCE_USER_WS_PATH=/ws/` to `.env`.
+
+**3. Order check** (places one tiny DEMO trade, then closes it):
+
+```bash
+cd /opt/signal-bot && sudo docker compose run --rm --no-deps bot python -m signal_bot.binance.order_check --yes-place-demo-orders
+```
+
+It must end with `"result": "PASS"`: the entry filled, a stop was attached, the stop moved
+(new before old), the position closed and nothing was left resting.
+
+**4. Start it:**
+
+```bash
+cd /opt/signal-bot && sudo sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=tp,tp2,bn/' .env
+sudo docker compose up -d
+sudo tailscale serve --bg --https=8446 http://127.0.0.1:8083
+```
+
+Watch it on `:8446`, in Grafana (Bot selector) and in Telegram (`[Binance demo 1%]`).
+Backups add `signal_bot_bn-<stamp>.dump`.
+
+**Turn it off:** remove `bn` from `COMPOSE_PROFILES` and run
+`sudo docker compose --profile bn stop bot-bn`. Open demo positions are not closed by
+stopping the bot; close them on `demo.binance.com` if you stop for good.
+
 ## Access and permissions
 
 - **Nothing public.** Every port is bound to `127.0.0.1`. `tailscale serve` makes
@@ -268,7 +368,7 @@ trade database. Alerts start with `[TP 1.5R + pause bot]`. Backups add
 limits only decide whether a *new* trade may open. Open risk is measured from the
 current price to each position's current stop, and a 3 ATR trailing stop sits further
 from the price than the 2 ATR initial stop. So as winners run, open risk rises above
-the limit: the research peak was 6.9% against 3%. Nothing cuts positions back. The
+the limit: the research peak was 3.2% against 3% (docs/research.md). Nothing cuts positions back. The
 panels draw the limit as a dashed red line next to the actual value. Alerts fire at
 1.5x the limit (warning) and 2.5x (critical).
 

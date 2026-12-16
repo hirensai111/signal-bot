@@ -10,6 +10,7 @@
 #   Control room   127.0.0.1:8080   status; halt/resume need OPERATOR_TOKEN
 #   Control room   127.0.0.1:8081   the optional second paper bot (profile "tp", below)
 #   Control room   127.0.0.1:8082   the optional third paper bot (profile "tp2", below)
+#   Control room   127.0.0.1:8083   the optional Binance demo bot (profile "bn", below)
 #   Prometheus     127.0.0.1:9090   Alertmanager 127.0.0.1:9093   Loki 127.0.0.1:3100
 
 x-logging: &logging
@@ -70,11 +71,12 @@ services:
     stop_grace_period: 30s
     logging: *logging
 
-  # Optional second paper bot for a side-by-side forward test: the same entries with a
-  # fixed +1.5R take-profit and no trailing stop (trend_portfolio_tp15.toml).  Its own
-  # $10k paper account, database (signal_bot_tp, created by db-roles), state volume and
-  # control room on 8081.  Off unless started with the "tp" profile:
-  #   docker compose --profile tp up -d bot-tp
+  # Optional second paper bot (since Dec 2026; it ran the +1.5R bot before): the third
+  # bot's strategy at 1% base risk with every account rule doubled and "idea H" risk
+  # sizing (0.5%-1.5% per trade by breakout strength, up to 4 entries per bar, open risk
+  # shared pro rata; trend_portfolio_tp15_pause_h.toml).  Its own $5,000 paper account,
+  # database (signal_bot_tp, created by db-roles), state volume and control room on 8081.
+  # Off unless started with the "tp" profile (docs/deployment.md, "Second paper bot").
   bot-tp:
     image: signal-bot:${SIGNAL_BOT_COMMIT:-local}
     pull_policy: never  # built by the "bot" service (docker compose build bot)
@@ -82,15 +84,20 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://signalbot:${POSTGRES_PASSWORD}@postgres:5432/signal_bot_tp
-      STRATEGY_CONFIG: signal_bot/research/strategies/trend_portfolio_tp15.toml
+      STRATEGY_CONFIG: signal_bot/research/strategies/trend_portfolio_tp15_pause_h.toml
       EXEC_MODE: paper
       PAPER_ONLY: "true"
+      # A fresh paper account starts at $5,000 (read only when no paper state exists yet).
+      PAPER_INITIAL_EQUITY: "5000"
+      # The largest soft-sized trade risks 1.5%; the shared .env cap (1.0) would scale the
+      # whole bot down to 0.67% base, so this bot sets its own cap at the researched 1.5%.
+      RISK_PCT_PER_TRADE: "1.5"
       OPS_HOST: 0.0.0.0
       LOG_FORMAT: json
       PAPER_STATE_PATH: /home/bot/data/paper_state.json
       # Shares the Telegram bot and chat: messages are tagged, and only the main bot
       # answers commands (Telegram allows one command listener per bot token).
-      BOT_LABEL: "TP 1.5R"
+      BOT_LABEL: "Pause + H 1%"
       TELEGRAM_COMMANDS: "false"
     volumes: [botdata-tp:/home/bot/data]
     depends_on:
@@ -128,6 +135,40 @@ services:
       postgres: {condition: service_healthy}
       db-roles: {condition: service_completed_successfully}
     ports: ["127.0.0.1:8082:8080"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *logging
+
+  # Optional Binance demo bot: the main strategy at 1% risk with every account rule doubled
+  # (trend_portfolio_1pct.toml), placing real orders on Binance USD-M futures DEMO TRADING
+  # (demo-fapi.binance.com, practice funds), next to the three 0.5% paper bots.  Signals
+  # still come from production Binance market data.  BINANCE_TRADE_MODE is pinned to demo
+  # here and never read from .env; the keys are BINANCE_FUTURES_API_KEY / _SECRET in .env.
+  # Own database signal_bot_bn, state volume and control room on 8083.  Off unless the
+  # "bn" profile is enabled (docs/deployment.md, "Binance demo bot").
+  bot-bn:
+    image: signal-bot:${SIGNAL_BOT_COMMIT:-local}
+    pull_policy: never  # built by the "bot" service (docker compose build bot)
+    profiles: ["bn"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://signalbot:${POSTGRES_PASSWORD}@postgres:5432/signal_bot_bn
+      STRATEGY_CONFIG: signal_bot/research/strategies/trend_portfolio_1pct.toml
+      EXEC_MODE: live
+      EXEC_VENUE: binance
+      BINANCE_TRADE_MODE: demo
+      PAPER_ONLY: "false"
+      LIVE_TRADING_ACKNOWLEDGED: "false"
+      OPS_HOST: 0.0.0.0
+      LOG_FORMAT: json
+      PAPER_STATE_PATH: /home/bot/data/paper_state.json
+      BOT_LABEL: "Binance demo 1%"
+      TELEGRAM_COMMANDS: "false"
+    volumes: [botdata-bn:/home/bot/data]
+    depends_on:
+      postgres: {condition: service_healthy}
+      db-roles: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8083:8080"]
     restart: unless-stopped
     stop_grace_period: 30s
     logging: *logging
@@ -234,6 +275,7 @@ services:
       - botdata:/botdata:ro
       - botdata-tp:/botdata-tp:ro
       - botdata-tp2:/botdata-tp2:ro
+      - botdata-bn:/botdata-bn:ro
     entrypoint: ["sh", "/backup.sh"]
     depends_on:
       postgres: {condition: service_healthy}
@@ -245,6 +287,7 @@ volumes:
   botdata:
   botdata-tp:
   botdata-tp2:
+  botdata-bn:
   prometheus-data:
   alertmanager-data:
   loki-data:
