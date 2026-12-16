@@ -192,7 +192,14 @@ class OpenTrade:
 
 
 def open_trade(
-    bars: _Bars, i: int, it: Intent, qty: float, cost: CostModel, symbol: str = ""
+    bars: _Bars,
+    i: int,
+    it: Intent,
+    qty: float,
+    cost: CostModel,
+    symbol: str = "",
+    *,
+    observed_no_fill: bool = False,
 ) -> tuple[Trade, OpenTrade | None]:
     """Execute *it* (decided at the close of bar *i*) at bar ``i + 1``.
 
@@ -220,6 +227,9 @@ def open_trade(
         trade.exit_reason = "invalid"
         return trade, None
     trade.qty_requested = qty
+    if observed_no_fill:
+        trade.exit_reason = "no_fill_observed"
+        return trade, None
     j = i + 1
     limit = it.entry * (1 + sign * cost.max_entry_slippage_bps / 1e4)
     if (long and o[j] > limit) or (not long and o[j] < limit):

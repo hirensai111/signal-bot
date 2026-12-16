@@ -28,7 +28,8 @@ import json
 import math
 import random
 from collections import Counter
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -106,6 +107,8 @@ class PortfolioRun:
     # First bar any symbol could trade (Delta listing dates): metrics start here, so
     # years before the venue existed do not count as flat, "non-negative" periods.
     active_from: pd.Timestamp | None = None
+    # Only populated for runs with deposits, using the same bar labels as curve.
+    return_curve: list[tuple[pd.Timestamp, float]] = field(default_factory=list)
 
     def active_curve(self) -> list[tuple[pd.Timestamp, float]]:
         if self.active_from is None:
@@ -171,11 +174,31 @@ def run_portfolio(
     random_seed: int | None = None,
     respect_listing: bool | None = None,
     limits: PortfolioLimits | None = None,
+    observed_entry_no_fills: Iterable[tuple[str, str, str | pd.Timestamp]] = (),
+    cash_deposits: Mapping[str | pd.Timestamp, float] | None = None,
     _cache: dict | None = None,
 ) -> PortfolioRun:
-    """Replay *datasets* as one portfolio.  ``random_seed`` swaps in random entries."""
+    """Replay *datasets* as one portfolio.  ``random_seed`` swaps in random entries.
+
+    The research-only ``win_boost_after`` setting doubles requested risk after that
+    many consecutive profitable closes. ``win_boost_hours`` defaults to 48 hours
+    from the trigger and can be None to keep the boost until a non-win.
+
+    ``observed_entry_no_fills`` accepts (symbol, side, signal-bar open time)
+    keys for zero-fill orders. It applies after portfolio admission, at execution.
+
+    ``cash_deposits`` maps bar-close timestamps to positive cash contributions.
+    Contributions are applied after marking the candle and before sizing entries.
+    They change account equity without changing its percentage drawdown or return.
+    """
     params = TrendParams.from_mapping(cfg["params"])
     limits = limits or PortfolioLimits.from_mapping(cfg.get("portfolio"))
+    research = cfg.get("research", {})
+    win_boost_after = research.get("win_boost_after", 0)
+    win_boost_hours = research.get("win_boost_hours", 48)
+    win_boost_duration = None if win_boost_hours is None else pd.Timedelta(hours=win_boost_hours)
+    boosted_limits = replace(limits, risk_per_trade=2 * limits.risk_per_trade)
+    no_fills = {(symbol, side, _ts(signal_time)) for symbol, side, signal_time in observed_entry_no_fills}
     cost = CostModel(**cfg.get("costs", {})).scaled(cost_multiplier)
     uni_cfg = cfg.get("universe", {})
     universe = load_universe(uni_cfg.get("contracts"))
@@ -205,6 +228,15 @@ def run_portfolio(
     timeline = sorted(set().union(*(set(s.frame.index) for s in symbols.values())))
     t_start = _ts(start) if start is not None else timeline[0]
     t_end = _ts(end) if end is not None else timeline[-1] + pd.Timedelta(hours=4)
+    bar = pd.Timedelta(minutes=INTERVAL_MINUTES[params.timeframe])
+    deposits = {}
+    for when, amount in (cash_deposits or {}).items():
+        at = _ts(when)
+        if not math.isfinite(amount) or amount <= 0:
+            raise ValueError("Cash deposits must be finite and positive")
+        if not t_start < at <= t_end or at - bar not in timeline:
+            raise ValueError(f"Cash deposit at {at} must coincide with a bar close in the run")
+        deposits[at] = deposits.get(at, 0.0) + amount
 
     if random_seed is not None:
         rng = random.Random(random_seed)
@@ -225,10 +257,12 @@ def run_portfolio(
     run.active_from = max(t_start, min(listed)) if respect_listing and listed else t_start
     cash = initial
     peak = initial
+    cash_flow_factor = 1.0
     open_: dict[str, OpenTrade] = {}
-    bar = pd.Timedelta(minutes=INTERVAL_MINUTES[params.timeframe])
     loss_streak = 0  # for the optional cooling-off pause (losses in the order they close)
     last_loss_at = None
+    win_streak = 0
+    win_boost_started = None
     for t in timeline:
         if t >= t_end:
             break
@@ -249,8 +283,14 @@ def run_portfolio(
                 if ot.trade.net_pnl <= 0:
                     loss_streak += 1
                     last_loss_at = t + bar  # known at this bar's close
+                    win_streak = 0
+                    win_boost_started = None
                 else:
                     loss_streak = 0
+                    if win_boost_after > 0:
+                        win_streak += 1
+                        if win_streak == win_boost_after:
+                            win_boost_started = t + bar
             elif ot.intent.trail_distance:
                 _ratchet_at_close(ot, s.bars, k)
         if not live:
@@ -266,6 +306,17 @@ def run_portfolio(
             unreal += ot.unrealized(px) - ot.fees + ot.funding
         equity = cash + unreal
         peak = max(peak, equity)
+        if deposits:
+            deposit = deposits.get(t + bar, 0.0)
+            if deposit:
+                if equity <= 0:
+                    raise ValueError("A cash deposit requires positive pre-deposit equity")
+                adjustment = (equity + deposit) / equity
+                peak *= adjustment
+                cash_flow_factor *= adjustment
+                cash += deposit
+                equity += deposit
+            run.return_curve.append((t, equity / cash_flow_factor))
         run.curve.append((t, equity))
         positions = tuple(
             OpenPosition(n, ot.intent.side, ot.fill_qty, ot.entry_px, marks[n], ot.stop)
@@ -295,9 +346,14 @@ def run_portfolio(
         state = PortfolioState(
             equity, peak, positions, corr_cache[t], loss_streak, last_loss_at, t + bar
         )
+        boost_active = (
+            win_boost_started is not None
+            and (win_boost_duration is None or state.now < win_boost_started + win_boost_duration)
+            and state.drawdown < limits.drawdown_reduce - 1e-9
+        )
         run.candidates_per_bar[len(cands)] += 1
         accepted = 0
-        for a in admit(state, cands, limits):
+        for a in admit(state, cands, boosted_limits if boost_active else limits):
             if not a.accepted:
                 run.refusals[(a.reason or "refused").split(":")[0]] += 1
                 continue
@@ -314,12 +370,17 @@ def run_portfolio(
                 "breakout",
                 d.trail_distance,
             )
-            trade, ot = open_trade(s.bars, d.bar, it, a.qty, cost, s.name)
+            trade, ot = open_trade(
+                s.bars, d.bar, it, a.qty, cost, s.name,
+                observed_no_fill=(s.name, d.side, t) in no_fills,
+            )
             trade.extra = {
                 "contracts": a.contracts,
                 "risk_fraction": a.risk_fraction,
                 "equity_at_entry": equity,
             }
+            if boost_active:
+                trade.extra["win_streak_boost"] = True
             run.trades.append(trade)
             if ot is not None:
                 open_[s.name] = ot
@@ -369,6 +430,10 @@ def summarize(run: PortfolioRun, initial: float) -> dict[str, Any]:
     if curve.empty:
         curve = pd.Series([initial])
     final = float(curve.iloc[-1])
+    if run.return_curve and active:
+        returns = [(t, e) for t, e in run.return_curve if t >= active[0][0]]
+        curve = pd.Series([e for _, e in returns], index=[t for t, _ in returns], dtype=float)
+    normalized_final = float(curve.iloc[-1])
     years = max((curve.index[-1] - curve.index[0]).days / 365.25, 1e-9) if len(curve) > 1 else 0
     perf = M.performance(filled, curve, initial)
     r = np.array([t.realized_r for t in filled]) if filled else np.array([])
@@ -377,9 +442,9 @@ def summarize(run: PortfolioRun, initial: float) -> dict[str, Any]:
         "active_from": None if run.active_from is None else str(run.active_from),
         "years": round(years, 3),
         "final_equity": round(final, 2),
-        "net_return_pct": round((final / initial - 1) * 100, 4),
-        "cagr_pct": round(((final / initial) ** (1 / years) - 1) * 100, 4)
-        if years > 0 and final > 0
+        "net_return_pct": round((normalized_final / initial - 1) * 100, 4),
+        "cagr_pct": round(((normalized_final / initial) ** (1 / years) - 1) * 100, 4)
+        if years > 0 and normalized_final > 0
         else None,
         "max_drawdown_pct": perf["max_drawdown_pct"],
         "longest_drawdown_days": perf["longest_drawdown_days"],
