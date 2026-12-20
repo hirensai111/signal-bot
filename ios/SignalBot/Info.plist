@@ -16,11 +16,5 @@
     <array>
         <string>UIInterfaceOrientationPortrait</string>
     </array>
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <!-- the server is reached over Tailscale; allow its page even on a plain-http address -->
-        <key>NSAllowsArbitraryLoadsInWebContent</key>
-        <true/>
-    </dict>
 </dict>
 </plist>

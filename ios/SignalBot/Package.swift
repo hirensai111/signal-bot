@@ -6,9 +6,11 @@ let package = Package(
     name: "SignalBot",
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [.library(name: "SignalBot", targets: ["SignalBot"])],
+    dependencies: [.package(path: "Core")],
     targets: [
         .target(
             name: "SignalBot",
+            dependencies: [.product(name: "SignalCore", package: "Core")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]
