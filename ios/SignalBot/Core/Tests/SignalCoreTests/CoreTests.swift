@@ -22,6 +22,36 @@ private func fixture(_ name: String) throws -> Data {
         #expect(Clock.parse(o.generatedAt) != nil)
     }
 
+    @Test func theStrategyIsATableOnRealBotsAndANameOnOldOnes() throws {
+        let o = try Decoding.overview(fixture("overview"))
+        #expect(o.live?.strategy?.name == "trend_portfolio_tp15_pause_h")
+        #expect(o.live?.strategy?.version == "0.1.0")
+        let old = try Decoding.overview(Data(#"{"bots":[{"n":1,"strategy":"old_h"}]}"#.utf8))
+        #expect(old.bot(1)?.strategy?.name == "old_h")
+    }
+
+    @Test func aFieldOfTheWrongTypeIsReadAsMissingNotAsAFailure() throws {
+        let json = #"""
+        {"usd_inr": "85", "bots": [
+          {"n": 1, "name": "Live", "balance": "588.26", "label": {"odd": true}, "online": "yes",
+           "limits": {"positions": 2.0, "loss_streak": "7", "max_positions": []},
+           "closed": [{"symbol": "BTCUSD", "pnl": 5}, "junk", null, {"symbol": "ETHUSD", "pnl": "x"}],
+           "curve": [[1, 2], "bad", [3, 4]], "stats": "none"},
+          {"name": "no number"},
+          {"n": 2, "name": "Main"}
+        ], "alerts": {"not": "a list"}}
+        """#
+        let o = try Decoding.overview(Data(json.utf8))
+        #expect(o.rate == 85)
+        #expect(o.allBots.map(\.n) == [1, 2])
+        let live = try #require(o.bot(1))
+        #expect(live.balance == 588.26 && live.label == nil && live.online == nil && live.stats == nil)
+        #expect(live.limits?.positions == 2 && live.limits?.lossStreak == 7 && live.limits?.maxPositions == nil)
+        #expect(live.trades.map(\.coin) == ["BTCUSD", "ETHUSD"] && live.trades.last?.pnl == nil)
+        #expect(live.points == [CurvePoint(time: 0.001, value: 2), CurvePoint(time: 0.003, value: 4)])
+        #expect(o.alerts == nil)
+    }
+
     @Test func anOfflineBotDecodesWithAlmostNothing() throws {
         let json = #"{"bots":[{"n":2,"name":"Main","kind":"paper","online":false,"error":"x","state":{"state":"offline","text":"Not reachable"}}],"alerts":null}"#
         let o = try Decoding.overview(Data(json.utf8))

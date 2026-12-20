@@ -121,16 +121,18 @@ struct ConnectionView: View {
         VStack(alignment: .leading, spacing: 16) {
             Spacer()
             LogoMark(size: 64)
-            Text("Can't reach your server")
+            Text(store.serverAnswered ? "Your server answered, but not as expected" : "Can't reach your server")
                 .font(.system(size: 26, weight: .bold))
                 .foregroundStyle(Theme.text)
             Text(message).font(.subheadline).foregroundStyle(Theme.muted)
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Is Tailscale on and connected on this phone?", systemImage: "network")
-                Label("Is the phone app running on the server?", systemImage: "server.rack")
+            if !store.serverAnswered {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Is Tailscale on and connected on this phone?", systemImage: "network")
+                    Label("Is the phone app running on the server?", systemImage: "server.rack")
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.warn)
             }
-            .font(.footnote)
-            .foregroundStyle(Theme.warn)
             Text(store.address).font(.footnote.monospaced()).foregroundStyle(Theme.muted).lineLimit(2)
             Spacer()
             Button {

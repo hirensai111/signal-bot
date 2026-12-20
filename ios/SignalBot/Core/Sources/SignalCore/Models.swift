@@ -1,7 +1,8 @@
 import Foundation
 
 // What the server's phone service (signal_bot/phone) sends. Every field is optional so a
-// bot that is down, or an older server, never stops the app from decoding the rest.
+// bot that is down, or an older server, never stops the app from decoding the rest; a
+// field of an unexpected type is read as missing (see Lenient.swift).
 // Money is in US dollars; the app shows rupees beside it at `usdInr`.
 
 public struct Overview: Decodable, Sendable {
@@ -28,6 +29,24 @@ public struct BotState: Decodable, Sendable, Equatable {
     public var since: String?
 }
 
+/// Which strategy a bot runs. Bots send a small table; a plain name is read too.
+public struct Strategy: Decodable, Sendable, Equatable {
+    public var name: String?
+    public var version: String?
+
+    enum CodingKeys: String, CodingKey { case name, version }
+
+    public init(from decoder: Decoder) throws {
+        if let plain = try? decoder.singleValueContainer().decode(String.self) {
+            name = plain
+            return
+        }
+        let table = try decoder.container(keyedBy: CodingKeys.self)
+        name = try table.decodeIfPresent(String.self, forKey: .name)
+        version = try table.decodeIfPresent(String.self, forKey: .version)
+    }
+}
+
 public struct Bot: Decodable, Sendable, Identifiable {
     public var n: Int
     public var name: String?
@@ -36,7 +55,7 @@ public struct Bot: Decodable, Sendable, Identifiable {
     public var error: String?
     public var state: BotState?
     public var label: String?
-    public var strategy: String?
+    public var strategy: Strategy?
     public var venue: String?
     public var overall: String?
     public var balance: Double?

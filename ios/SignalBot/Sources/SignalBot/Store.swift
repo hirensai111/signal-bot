@@ -8,6 +8,9 @@ import SwiftUI
 final class Store: ObservableObject {
     @Published var overview: Overview?
     @Published var lastError: String?
+    /// The server did answer, just not with something the app can use, so the network
+    /// (Tailscale) is not what's wrong.
+    @Published var serverAnswered = false
     @Published var fetchedAt: Date?
     @Published var tab: Tab = .home
     @Published var showSettings = false
@@ -67,16 +70,20 @@ final class Store: ObservableObject {
             let (data, response) = try await session.data(from: url)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard http.statusCode == 200 else {
+                serverAnswered = true
                 lastError = "The server answered with error \(http.statusCode). The phone app may not be running on it yet."
                 return
             }
             overview = try Decoding.overview(data)
             fetchedAt = Date()
             lastError = nil
+            serverAnswered = true
         } catch is DecodingError {
-            lastError = "The server's answer could not be read. Is the address the phone app's port (8447)?"
+            serverAnswered = true
+            lastError = "Something answered at this address, but not the phone app. Is the port right (8447)?"
         } catch {
             if (error as? URLError)?.code == .cancelled { return }
+            serverAnswered = false
             lastError = error.localizedDescription
         }
     }
@@ -84,6 +91,7 @@ final class Store: ObservableObject {
     func applyNewAddress() {
         overview = nil
         lastError = nil
+        serverAnswered = false
         candles = [:]
         startPolling()
     }

@@ -126,7 +126,12 @@ def _snapshot(kind, label, initial, equity, seed, positions, now, **extra) -> di
         "environment": {
             "bot_label": label,
             "venue": "binance" if kind == "demo" else "delta",
-            "strategy": "trend_portfolio_tp15_pause_h",
+            "strategy": {
+                "name": "trend_portfolio_tp15_pause_h",
+                "version": "0.1.0",
+                "strategy": "trend_breakout",
+                "config_path": "signal_bot/research/strategies/trend_portfolio_tp15_pause_h.toml",
+            },
         },
         "components": extra.get("components", COMPONENTS),
         "risk": {"kill_switch_active": False, "circuit_breakers": {}, "blocking_reason": None},
