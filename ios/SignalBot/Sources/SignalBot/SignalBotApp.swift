@@ -41,6 +41,10 @@ enum Route: Hashable {
     case bot(Int)
     case position(bot: Int, id: String)
     case trade(bot: Int, id: String)
+    case compare
+    case calendar
+    case decisions(Int)
+    case watch(Int)
 }
 
 struct RootView: View {
@@ -98,6 +102,10 @@ struct MainTabs: View {
                     case .bot(let n): BotScreen(n: n)
                     case .position(let bot, let id): PositionScreen(botN: bot, positionID: id)
                     case .trade(let bot, let id): TradeScreen(botN: bot, tradeID: id)
+                    case .compare: CompareScreen()
+                    case .calendar: CalendarScreen()
+                    case .decisions(let n): DecisionsScreen(n: n)
+                    case .watch(let n): WatchScreen(n: n)
                     }
                 }
                 .toolbarBackground(Theme.bg, for: .navigationBar)

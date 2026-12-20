@@ -27,6 +27,20 @@ strategy at 1%, replacing the +1.5R bot.
   win/loss runs, results by coin and by month, a "Lately" list on Home, and "so far"
   figures on open positions. Alerts name the bot they are about, and the always-on
   heartbeat no longer counts as an issue.
+- **Decisions and "closest to a trade", from the bot to the iPhone app.** `/api/status`
+  now lists every signal the strategy saw (`decisions`: taken or refused, the rule that
+  refused it, the 4h close it was decided at) and, under `trend.watch`, each coin's last
+  close with the prices the next close must pass to open a long or a short. The levels
+  come from `signals.trend.breakout_levels`, the entry rule read one bar ahead; a test
+  checks they predict exactly the entries `trend_decisions` takes. The phone service
+  turns refusals into plain words and ranks the coins nearest first.
+- **iPhone app: six more things.** Compare bots (every balance as percent change on one
+  chart, with dip, win rate and average trade side by side); Decisions (what a bot did
+  at each 4-hour close, and why it passed on a signal); Closest to a trade (how far
+  each coin is from a breakout); a profit Calendar (each day's result, week and month
+  totals, tap a day for its trades); Export (the trades on screen as a CSV file through
+  the share sheet); and the last numbers saved on the phone, so the app opens with them
+  and says how old they are when the server can't be reached.
 - **Balance history for the live Delta bot:** it now records its wallet balance plus
   open P&L every 5 minutes (`delta_equity.json`, read-only calls) and reports an
   account summary, so the control room and phone app show its balance. The first
@@ -90,6 +104,12 @@ strategy at 1%, replacing the +1.5R bot.
 - **Delta positions report their take-profit order**, not only the stop.
 
 ### Changed
+- **Server updates no longer reinstall every library.** The image build installed the
+  bots' libraries (pandas, pyarrow, numpy, ...) in the same step as the bot's own code
+  and after the commit label, so each `deploy/update.sh` threw Docker's cache away and
+  spent 12 minutes or more on the server. The libraries now install in their own
+  earlier step, redone only when the dependency list in `pyproject.toml` changes; an
+  ordinary update rebuilds in seconds. The image's contents are the same.
 - **Research configs use Binance specs:** every `trend_portfolio*.toml` takes contract sizes,
   position limits and listing dates from `signal_bot/research/binance_universe.json`
   (`scripts/build_binance_universe.py`, Binance USD-M exchangeInfo) instead of Delta India.

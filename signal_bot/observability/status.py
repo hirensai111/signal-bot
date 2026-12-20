@@ -14,7 +14,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from signal_bot.db.models import Fill, OperatorAudit, Order, TradeResult
+from signal_bot.db.models import Fill, OperatorAudit, Order, Signal, TradeResult
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +231,42 @@ class StatusService:
         except Exception as exc:
             return {"error": str(exc)}
 
+    async def decisions(self, limit: int = 150) -> list[dict[str, Any]] | dict:
+        """Every entry the strategy considered, newest first: taken or refused, and why.
+
+        One row per signal.  ``bar_close`` is the 4h close it was decided at; a refused
+        signal keeps the rule that refused it in ``reason``.
+        """
+        try:
+            async with self.session_factory() as session:
+                rows = await session.execute(
+                    select(Signal).order_by(Signal.created_at.desc()).limit(limit)
+                )
+                out = []
+                for s in rows.scalars():
+                    features = s.pattern_features if isinstance(s.pattern_features, dict) else {}
+                    out.append(
+                        {
+                            "id": str(s.id),
+                            "symbol": s.delta_symbol or s.symbol,
+                            "side": s.side,
+                            "status": s.status,
+                            "reason": s.cancelled_reason,
+                            "bar_close": features.get("bar_close"),
+                            "created_at": _iso(s.created_at),
+                            "rank": features.get("rank"),
+                            "batch_size": features.get("batch_size"),
+                            "strength": features.get("strength"),
+                            "risk_pct": float(s.risk_pct),
+                            "entry": str(s.entry),
+                            "stop": str(s.stop_loss),
+                            "take_profit": _text(s.take_profit),
+                        }
+                    )
+                return out
+        except Exception as exc:
+            return {"error": str(exc)}
+
     async def _trade_orders(self, session, results: list) -> tuple[dict, dict]:
         """Each closed trade's order, and when that order first filled."""
         ids = [t.signal_id for t in results]
@@ -318,6 +354,7 @@ class StatusService:
                     "time_stop_at": _iso(o.time_stop_at),
                     "protective": o.protective_status,
                     "opened_at": _iso(o.submitted_at or o.created_at),
+                    "signal_id": str(o.signal_id),
                 }
             )
         return out
@@ -375,6 +412,7 @@ class StatusService:
             "positions": self.position_view.snapshot() if self.position_view else [],
             "orders": await self.orders(),
             "trades": await self.trades(),
+            "decisions": await self.decisions(),
             "discrepancies": list(getattr(self.reconciler, "last_discrepancies", []) or []),
             "event_bus": bus_stats,
             "event_backlog": sum(s["lag"] for s in bus_stats.get("subscribers", {}).values()),

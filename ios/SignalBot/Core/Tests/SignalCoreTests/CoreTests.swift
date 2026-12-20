@@ -97,9 +97,9 @@ private func fixture(_ name: String) throws -> Data {
     @Test func rangesCutTheCurveFromItsLastPoint() {
         let pts = (0...40).map { CurvePoint(time: Double($0) * 86400, value: Double($0)) }
         let week = ChartRange.week.cut(pts)
-        // starts exactly 7 days before the end, at the value it had just before then
-        #expect(week.first?.time == 33 * 86400 && week.first?.value == 32)
-        #expect(week.count == 9)
+        // starts exactly 7 days before the end; a reading at that moment is used as it is
+        #expect(week.first?.time == 33 * 86400 && week.first?.value == 33)
+        #expect(week.count == 8)
         #expect(ChartRange.all.cut(pts).count == 41)
     }
 
@@ -325,3 +325,118 @@ private func trade(_ coin: String = "SOLUSD", pnl: Double, r: Double? = nil, clo
         #expect(o.problems.first?.botN == 3)
     }
 }
+
+@Suite struct More {
+    private func overview() throws -> Overview {
+        // times are seconds 0, 1 day, 2 days ... as milliseconds
+        let json = #"""
+        {"bots": [
+          {"n": 1, "name": "Live (Old H)", "kind": "live", "curve": [[0, 1000], [86400000, 1100], [172800000, 990], [259200000, 1210]],
+           "closed": [{"id": "a", "symbol": "SOLUSD", "side": "Long", "pnl": 110, "r": 1.5, "closed_at": "1970-01-03T10:00:00+00:00"}]},
+          {"n": 2, "name": "Main", "kind": "paper", "curve": [[172800000, 500], [259200000, 450]], "closed": []},
+          {"n": 3, "name": "Empty", "kind": "paper", "curve": [[259200000, 700]]}
+        ]}
+        """#
+        return try Decoding.overview(Data(json.utf8))
+    }
+
+    @Test func comparePutsEveryBotOnOnePercentScale() throws {
+        let all = Insights.compare(try overview(), range: .all)
+        #expect(all.map(\.bot) == [1, 2]) // a bot with one reading has no line to draw
+        let live = all[0]
+        #expect(live.name == "Live" && live.isLive && live.since == 0)
+        #expect(live.points.map { ($0.value * 1000).rounded() / 1000 } == [0, 10, -1, 21])
+        #expect(abs(live.change - 21) < 1e-9 && abs(live.dip + 10) < 1e-9)
+        #expect(live.stats.count == 1 && live.stats.wins == 1)
+        // a newer bot starts at zero on the day it began
+        #expect(all[1].since == 172800 && all[1].points.first?.value == 0)
+        #expect(abs(all[1].change + 10) < 1e-9)
+        // one day back from the last reading: the line starts from the value it had then
+        let day = Insights.compare(try overview(), range: .day)
+        #expect(day[0].points.count == 2 && day[0].since == 172800)
+        #expect(abs(day[0].change - (1210.0 / 990 - 1) * 100) < 1e-9)
+        #expect(day[0].stats.count == 1) // its trade closed inside that day
+        // two days back falls between readings: the line starts from the value held then
+        let week = ChartRange.week.cut([CurvePoint(time: 0, value: 5), CurvePoint(time: 8 * 86400, value: 9)])
+        #expect(week == [CurvePoint(time: 86400, value: 5), CurvePoint(time: 8 * 86400, value: 9)])
+    }
+
+    private let refs: [TradeRef] = [
+        TradeRef(bot: 1, trade: trade(pnl: 30, r: 1.5, closed: "2026-12-01T10:00:00+00:00")),
+        TradeRef(bot: 1, trade: trade(pnl: -12, r: -1, closed: "2026-12-01T12:00:00+00:00")),
+        TradeRef(bot: 2, trade: trade(pnl: -20, r: -1, closed: "2026-12-20T19:00:00+00:00")), // 21 Dec, 00:30 in India
+        TradeRef(bot: 2, trade: trade(pnl: 5, r: 0.2, closed: "2026-11-30T20:00:00+00:00")), // 1 Dec, 01:30 in India
+        TradeRef(bot: 1, trade: trade(pnl: 7, r: 0.3, closed: "2026-10-15T06:00:00+00:00")),
+    ]
+
+    @Test func aMonthIsLaidOutMondayFirstInIndiaTime() throws {
+        let grid = try #require(Insights.month(refs, key: "2026-12"))
+        #expect(grid.title == "December 2026" && grid.weeks.count == 5)
+        // 1 December 2026 is a Tuesday
+        #expect(grid.weeks[0][0] == nil && grid.weeks[0][1]?.day == 1 && grid.weeks[4][3]?.day == 31 && grid.weeks[4][4] == nil)
+        let first = try #require(grid.weeks[0][1])
+        #expect(first.key == "2026-12-01" && first.net == 23 && first.count == 3 && first.wins == 2)
+        #expect(grid.weeks[3][0]?.day == 21 && grid.weeks[3][0]?.net == -20)
+        #expect(grid.net == 3 && grid.count == 4 && grid.wins == 2 && grid.largest == 23)
+        #expect(grid.weekNet(0) == 23 && grid.weekNet(3) == -20 && grid.weekCount(1) == 0)
+        #expect(Insights.trades(refs, onDay: "2026-12-01").count == 3)
+        #expect(Insights.month(refs, key: "nonsense") == nil)
+        let feb = try #require(Insights.month([], key: "2027-02"))
+        #expect(feb.weeks.count == 4 && feb.weeks[0][0]?.day == 1 && feb.weeks[3][6]?.day == 28 && feb.largest == 0)
+    }
+
+    @Test func theCalendarOffersEveryMonthSinceTheFirstTrade() throws {
+        let now = try #require(Clock.parse("2026-12-21T06:00:00+00:00"))
+        #expect(Insights.calendarMonths(refs, now: now) == ["2026-12", "2026-11", "2026-10"])
+        #expect(Insights.calendarMonths([], now: now) == ["2026-12"])
+    }
+
+    @Test func theSpreadsheetHasOneRowATradeAndQuotesAwkwardText() {
+        var t = trade("DOGEUSDT", pnl: -51, r: -1.02, closed: "2027-01-11T10:30:00+00:00", held: 109800)
+        t.side = "Short"; t.openedAt = "2027-01-10T04:00:00+00:00"; t.entry = 0.05; t.exit = 0.052
+        t.units = 25000; t.initialStop = 0.052; t.target = 0.047; t.why = "stop loss hit"
+        t.gross = -50; t.fees = 0.6; t.funding = -0.4
+        var odd = trade(pnl: 10, closed: "2027-01-12T00:00:00+00:00")
+        odd.why = "closed by hand, \"early\""
+        let text = Insights.csv([TradeRef(bot: 3, trade: t), TradeRef(bot: 9, trade: odd)], names: [3: "Third"], rate: 85)
+        let lines = text.components(separatedBy: "\r\n")
+        #expect(lines.count == 4 && lines[3].isEmpty)
+        #expect(lines[0].hasPrefix("Bot,Coin,Side,Opened (IST),Closed (IST),Hours held,") && lines[0].hasSuffix("Result (USD),Result (INR),Result (R)"))
+        #expect(lines[1] == "Third,DOGEUSD,Short,2027-01-10 09:30,2027-01-11 16:00,30.5,0.050000,0.052000,25000.0000,0.052000,0.047000,stop loss hit,-50.00,0.60,-0.40,-51.00,-4335.00,-1.02")
+        #expect(lines[2].hasPrefix("Bot 9,SOLUSD,Long,,2027-01-12 05:30,,"))
+        #expect(lines[2].contains(",\"closed by hand, \"\"early\"\"\","))
+        #expect(lines[0].split(separator: ",").count == 18)
+    }
+
+    @Test func decisionsGroupByTheCloseTheyWereMadeAt() throws {
+        let json = #"""
+        {"bots":[{"n":2,
+          "open":[{"id":"ord-1","symbol":"SOLUSD","signal":"s1"}],
+          "decisions":[
+            {"id":"s3","symbol":"LTCUSD","side":"Short","at":"2026-12-20T12:00:00+00:00","outcome":"refused","why":"it had already taken its limit of new trades at that close","rank":2,"of":2},
+            {"id":"s2","symbol":"ETHUSD","side":"Long","at":"2026-12-20T12:00:00+00:00","outcome":"taken","state":"closed","rank":1,"of":2,"risk_pct":1.0},
+            {"id":"s1","symbol":"SOLUSD","side":"Long","at":"2026-12-19T16:00:00.000000+00:00","outcome":"taken","state":"open"},
+            {"id":"s0","symbol":"BNBUSD","side":"Long","at":null,"outcome":"missed","why":"the order was not filled"}],
+          "watch":{"as_of":"2026-12-20T12:00:00+00:00","volume_mult":null,"lookback":55,"coins":[
+            {"symbol":"ETHUSDT","close":200,"long_at":202,"short_at":150,"long_gap_pct":1.0,"short_gap_pct":25.0,"gap_pct":1.0,"side":"Long","ready":true,"held":false},
+            {"symbol":"SOLUSDT","close":50,"long_at":50.1,"short_at":null,"gap_pct":0.2,"side":"Long","ready":true,"held":true}]}}]}
+        """#
+        let bot = try #require(try Decoding.overview(Data(json.utf8)).bot(2))
+        let now = try #require(Clock.parse("2026-12-20T21:10:00+00:00"))
+        let bars = Insights.decisionBars(bot.decisions ?? [], now: now)
+        #expect(bars.count == 3)
+        // newest close first, its decisions in the order the bot ranked them
+        #expect(bars[0].decisions.map(\.id) == ["s2", "s3"] && bars[0].decisions[0].wasTaken)
+        #expect(bars[0].quietAfter == 2) // the 16:00 and 20:00 closes: nothing broke out
+        #expect(bars[1].decisions.map(\.id) == ["s1"] && bars[1].quietAfter == 4)
+        #expect(bars[2].at == nil && bars[2].decisions[0].outcome == "missed")
+        #expect(bot.positions.first?.signal == "s1")
+        let coins = try #require(bot.watch?.all)
+        #expect(coins.map(\.id) == ["ETHUSDT", "SOLUSDT"] && coins[0].trigger == 202 && coins[0].isReady && !coins[0].isHeld)
+        #expect(coins[1].isHeld && coins[1].shortAt == nil && bot.watch?.volumeMult == nil && bot.watch?.lookback == 55)
+        // a bot that reports neither yet
+        let old = try #require(try Decoding.overview(Data(#"{"bots":[{"n":1}]}"#.utf8)).bot(1))
+        #expect(old.decisions == nil && old.watch == nil)
+    }
+}
+

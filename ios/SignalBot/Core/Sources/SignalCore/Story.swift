@@ -349,3 +349,196 @@ extension Insights {
         return first
     }
 }
+
+// MARK: - Comparing bots
+
+/// One bot's balance as percent change, for drawing several bots on one scale.
+public struct CompareSeries: Identifiable, Sendable {
+    public var bot: Int
+    public var name: String
+    public var isLive: Bool
+    /// Time, and percent change since `since`.
+    public var points: [CurvePoint]
+    /// When this bot's line starts: the range's start, or later if the bot is newer.
+    public var since: Double
+    public var change: Double
+    /// The biggest fall from a high inside the range, in percent (negative).
+    public var dip: Double
+    public var stats: TradeStats
+    public var id: Int { bot }
+}
+
+// MARK: - Calendar
+
+/// One day's closed trades.
+public struct DayResult: Identifiable, Sendable, Equatable {
+    public var key: String
+    public var day: Int
+    public var net = 0.0
+    public var count = 0
+    public var wins = 0
+    public var id: String { key }
+}
+
+/// A month laid out Monday to Sunday; nil cells are the days of other months.
+public struct MonthGrid: Sendable {
+    public var key: String
+    public var title: String
+    public var weeks: [[DayResult?]]
+    public var net: Double
+    public var count: Int
+    public var wins: Int
+    /// The largest day result in the month, either way: the scale for the colours.
+    public var largest: Double
+    public func weekNet(_ week: Int) -> Double { weeks[week].compactMap { $0?.net }.reduce(0, +) }
+    public func weekCount(_ week: Int) -> Int { weeks[week].compactMap { $0?.count }.reduce(0, +) }
+}
+
+// MARK: - Decisions
+
+/// What a bot did at one 4-hour close.
+public struct DecisionBar: Identifiable, Sendable {
+    public var key: String
+    public var at: Date?
+    public var decisions: [Decision]
+    /// Closes after this one, up to the next listed (or now), at which no coin broke out.
+    public var quietAfter: Int
+    public var id: String { key }
+}
+
+extension Insights {
+    /// Every bot's balance as percent change over the range, each from the range's
+    /// start or from its own first reading if it is newer than that.
+    public static func compare(_ overview: Overview, range: ChartRange) -> [CompareSeries] {
+        overview.allBots.compactMap { bot in
+            let cut = range.cut(bot.points)
+            guard cut.count >= 2, let base = cut.first?.value, base > 0 else { return nil }
+            let points = cut.map { CurvePoint(time: $0.time, value: ($0.value / base - 1) * 100) }
+            let since = cut[0].time
+            let inRange = bot.trades
+                .filter { (Clock.parse($0.closedAt)?.timeIntervalSince1970 ?? -1) >= since }
+                .map { TradeRef(bot: bot.n, trade: $0) }
+            return CompareSeries(bot: bot.n, name: bot.shortTitle, isLive: bot.isLive, points: points, since: since,
+                                 change: points.last?.value ?? 0, dip: biggestDip(cut).pct, stats: stats(inRange))
+        }
+    }
+
+    private static var indiaCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = Clock.ist
+        calendar.firstWeekday = 2 // Monday
+        return calendar
+    }
+
+    /// The months a calendar can show: from the first trade's month to this month, newest first.
+    public static func calendarMonths(_ trades: [TradeRef], now: Date) -> [String] {
+        let calendar = indiaCalendar
+        let dates = trades.compactMap { Clock.parse($0.trade.closedAt) }
+        var month = calendar.dateInterval(of: .month, for: now)?.start ?? now
+        let first = dates.min().flatMap { calendar.dateInterval(of: .month, for: $0)?.start } ?? month
+        var out: [String] = []
+        while month >= first, out.count < 120 {
+            out.append(Clock.month(month).key)
+            guard let earlier = calendar.date(byAdding: .month, value: -1, to: month) else { break }
+            month = earlier
+        }
+        return out
+    }
+
+    /// One month ("2026-12") of closed trades, day by day in India time.
+    public static func month(_ trades: [TradeRef], key: String) -> MonthGrid? {
+        let calendar = indiaCalendar
+        let parts = key.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 2,
+              let start = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: 1)),
+              let days = calendar.range(of: .day, in: .month, for: start)?.count else { return nil }
+        var byDay: [Int: DayResult] = [:]
+        for day in 1...days {
+            byDay[day] = DayResult(key: key + "-" + String(format: "%02d", day), day: day)
+        }
+        for ref in trades {
+            guard let closed = Clock.parse(ref.trade.closedAt), Clock.month(closed).key == key else { continue }
+            let day = calendar.component(.day, from: closed)
+            byDay[day]?.net += ref.trade.money
+            byDay[day]?.count += 1
+            if ref.trade.won { byDay[day]?.wins += 1 }
+        }
+        // Monday = 0 ... Sunday = 6
+        let lead = (calendar.component(.weekday, from: start) + 5) % 7
+        var cells: [DayResult?] = Array(repeating: nil, count: lead) + (1...days).map { byDay[$0] }
+        while cells.count % 7 != 0 { cells.append(nil) }
+        let weeks = stride(from: 0, to: cells.count, by: 7).map { Array(cells[$0..<$0 + 7]) }
+        let all = byDay.values
+        return MonthGrid(key: key, title: Clock.month(start).title, weeks: weeks,
+                         net: all.reduce(0) { $0 + $1.net }, count: all.reduce(0) { $0 + $1.count },
+                         wins: all.reduce(0) { $0 + $1.wins }, largest: all.map { abs($0.net) }.max() ?? 0)
+    }
+
+    /// The trades that closed on one India-time day ("2026-12-20"), newest first.
+    public static func trades(_ trades: [TradeRef], onDay key: String) -> [TradeRef] {
+        trades.filter { Clock.parse($0.trade.closedAt).map(Clock.dayKey) == key }
+    }
+
+    // MARK: Export
+
+    /// Closed trades as a spreadsheet (CSV), one row each, newest first. Money is in US
+    /// dollars as the bots count it, with the result also in rupees at `rate`.
+    public static func csv(_ trades: [TradeRef], names: [Int: String], rate: Double) -> String {
+        func cell(_ text: String) -> String {
+            text.contains(where: { ",\"\n\r".contains($0) }) ? "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : text
+        }
+        func number(_ v: Double?, _ places: Int = 2) -> String {
+            guard let v, v.isFinite else { return "" }
+            return String(format: "%.\(places)f", v)
+        }
+        func price(_ v: Double?) -> String {
+            guard let v, v.isFinite else { return "" }
+            return String(format: abs(v) < 1 ? "%.6f" : "%.4f", v)
+        }
+        let header = ["Bot", "Coin", "Side", "Opened (IST)", "Closed (IST)", "Hours held", "Entry price (USD)",
+                      "Exit price (USD)", "Units", "First stop (USD)", "Target (USD)", "Why it closed",
+                      "Before fees (USD)", "Fees (USD)", "Funding (USD)", "Result (USD)", "Result (INR)", "Result (R)"]
+        var lines = [header.map(cell).joined(separator: ",")]
+        for ref in trades {
+            let t = ref.trade
+            let row: [String] = [
+                names[ref.bot] ?? "Bot \(ref.bot)", coinKey(t.symbol), t.isLong ? "Long" : "Short",
+                Clock.stamp(t.openedAt), Clock.stamp(t.closedAt), number(t.heldSeconds.map { $0 / 3600 }, 1),
+                price(t.entry), price(t.exit), number(t.units, 4), price(t.initialStop), price(t.target),
+                t.why ?? "", number(t.gross), number(t.fees), number(t.funding), number(t.pnl),
+                number(t.pnl.map { $0 * rate }), number(t.r),
+            ]
+            lines.append(row.map(cell).joined(separator: ","))
+        }
+        return lines.joined(separator: "\r\n") + "\r\n"
+    }
+
+    // MARK: Decisions
+
+    /// Decisions grouped by the 4-hour close they were made at, newest first, with the
+    /// number of closes in between at which nothing broke out.
+    public static func decisionBars(_ decisions: [Decision], now: Date) -> [DecisionBar] {
+        var order: [String] = []
+        var byKey: [String: DecisionBar] = [:]
+        for d in decisions {
+            let at = Clock.parse(d.at)
+            // decisions of one close share its time to the second
+            let key = at.map { String(Int($0.timeIntervalSince1970)) } ?? "unknown"
+            if byKey[key] == nil {
+                byKey[key] = DecisionBar(key: key, at: at, decisions: [], quietAfter: 0)
+                order.append(key)
+            }
+            byKey[key]?.decisions.append(d)
+        }
+        var bars = order.compactMap { byKey[$0] }.sorted { ($0.at ?? .distantPast) > ($1.at ?? .distantPast) }
+        let step = 14400.0
+        var newer = (now.timeIntervalSince1970 / step).rounded(.down) * step + step // the close still to come
+        for i in bars.indices {
+            guard let at = bars[i].at?.timeIntervalSince1970 else { continue }
+            bars[i].quietAfter = max(0, Int(((newer - at) / step).rounded()) - 1)
+            bars[i].decisions.sort { ($0.rank ?? 99) < ($1.rank ?? 99) }
+            newer = at
+        }
+        return bars
+    }
+}

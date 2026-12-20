@@ -28,10 +28,11 @@ from signal_bot.execution.adapter import InstrumentSpec
 from signal_bot.execution.order_store import OrderStore
 from signal_bot.features.candle_history import CandleHistory
 from signal_bot.ingest.binance_ws import Kline
+from signal_bot.phone.model import watch as phone_watch
 from signal_bot.research.data import Dataset, resample, synthetic
 from signal_bot.research.strategies import TrendBreakout
 from signal_bot.risk.portfolio import PortfolioLimits
-from signal_bot.signals.trend import TrendParams, trend_decisions
+from signal_bot.signals.trend import TrendParams, breakout_levels, trend_decisions
 from signal_bot.signals.trend_live import LivePortfolio, TrendPipeline, TrendSignalGenerator
 from signal_bot.venues.simulated import SimulatedVenue
 
@@ -193,6 +194,33 @@ SPECS = {
 }
 
 
+@pytest.mark.parametrize("trend_ema, allow_short", [(0, True), (200, True), (50, False)])
+def test_breakout_levels_predict_exactly_the_entries_the_rule_takes(trend_ema, allow_short):
+    """The levels shown as "closest to a trade" are the rule itself, one bar ahead."""
+    frame = real_frame().iloc[:900]
+    params = TrendParams.from_mapping(
+        {
+            **frozen_params().to_dict(),
+            "trend_ema": trend_ema,
+            "allow_short": allow_short,
+            "breakout_volume_mult": 0.0,  # the two filters that depend on the next bar
+            "min_stop_bps": 0.0,
+        }
+    )
+    taken = {d.bar: d.side for d in trend_decisions(frame, params)}
+    assert len(taken) > 10
+    predicted = {}
+    for k in range(params.entry_lookback + 1, len(frame)):
+        levels = breakout_levels(frame.iloc[:k], params)
+        close = float(frame["close"].iloc[k])
+        if close > levels["long_at"]:
+            predicted[k] = "long"
+        elif levels["short_at"] is not None and close < levels["short_at"]:
+            predicted[k] = "short"
+    assert predicted == taken
+    assert breakout_levels(frame.iloc[: params.entry_lookback], params) is None
+
+
 def breakout_frames(n: int = 400) -> dict[str, pd.DataFrame]:
     """Two symbols whose final bar breaks out upward on high volume (simultaneous entries)."""
     idx = pd.date_range("2025-01-01", periods=n, freq="4h", tz="UTC")
@@ -290,6 +318,35 @@ async def test_simultaneous_breakouts_are_batched_ranked_and_sized_on_shared_equ
     async with env["factory"]() as session:
         rows = (await session.execute(select(Signal))).scalars().all()
     assert {r.status for r in rows} == {"pending"} and len(rows) == 2
+
+
+async def test_status_lists_how_far_each_symbol_is_from_an_entry(pipeline_env):
+    env = pipeline_env
+    pipe, frames, clock = env["pipe"], env["frames"], env["clock"]
+    before = {w["symbol"]: w for w in pipe.status()["watch"]}
+    assert set(before) == {"AAAUSDT", "BBBUSDT"}
+    a = before["AAAUSDT"]
+    seeded = frames["AAAUSDT"].iloc[:-1]
+    assert a["ready"] and a["tradable"] and a["close"] == seeded["close"].iloc[-1]
+    assert a["long_at"] >= seeded["high"].iloc[-55:].max() > a["close"] > a["short_at"]
+    assert a["as_of"] == (seeded.index[-1].to_pydatetime() + STEP).isoformat()
+    # the breakout bar closes past the level that was shown, and the levels move on
+    breakout_close = frames["AAAUSDT"]["close"].iloc[-1]
+    assert breakout_close > a["long_at"]
+    assert pipe.watch()[0] is not a and pipe.watch()[0] == a  # served from the cache
+    clock.set(env["last_close"] + timedelta(seconds=2))
+    await pipe.handle_candle(klines(frames["AAAUSDT"].iloc[-1:], "AAAUSDT")[0])
+    after = pipe.watch()[0]
+    assert after["as_of"] == env["last_close"].isoformat() and after["close"] == breakout_close
+    assert after["long_at"] > a["long_at"]
+    # the phone service reads the pipeline's own status: nearest coin first
+    shown = phone_watch({"trend": pipe.status()}, [])
+    assert shown["lookback"] == 55 and shown["as_of"] == env["last_close"].isoformat()
+    assert {c["symbol"] for c in shown["coins"]} == {"AAAUSDT", "BBBUSDT"}
+    gaps = [c["gap_pct"] for c in shown["coins"]]
+    assert gaps == sorted(gaps) and all(
+        g >= 0 and c["ready"] for g, c in zip(gaps, shown["coins"], strict=True)
+    )
 
 
 async def test_fixed_target_variant_sends_the_target_and_no_trail(pipeline_env):

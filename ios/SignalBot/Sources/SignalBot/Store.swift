@@ -8,6 +8,9 @@ import SwiftUI
 final class Store: ObservableObject {
     @Published var overview: Overview?
     @Published var lastError: String?
+    /// A fresh answer has arrived since the app opened. Until then the screens may be
+    /// showing the numbers saved from last time.
+    @Published var isLive = false
     /// The server did answer, just not with something the app can use, so the network
     /// (Tailscale) is not what's wrong.
     @Published var serverAnswered = false
@@ -44,6 +47,11 @@ final class Store: ObservableObject {
         let saved = Keychain.read()
         token = saved ?? ""
         rememberToken = saved != nil
+        // open with the numbers saved last time; the banner says how old they are
+        if let last = Saved.load() {
+            overview = last.overview
+            fetchedAt = last.at
+        }
     }
 
     var rate: Double { overview?.rate ?? 85 }
@@ -82,6 +90,8 @@ final class Store: ObservableObject {
             fetchedAt = Date()
             lastError = nil
             serverAnswered = true
+            isLive = true
+            Saved.store(data)
         } catch is DecodingError {
             serverAnswered = true
             lastError = "Something answered at this address, but not the phone app. Is the port right (8447)?"
@@ -94,6 +104,9 @@ final class Store: ObservableObject {
 
     func applyNewAddress() {
         overview = nil
+        fetchedAt = nil
+        isLive = false
+        Saved.clear() // the saved numbers belong to the old address
         lastError = nil
         serverAnswered = false
         candles = [:]
@@ -225,6 +238,32 @@ final class Store: ObservableObject {
         parts.path = root + path
         parts.queryItems = query.isEmpty ? nil : query
         return parts.url
+    }
+}
+
+/// The last answer from the server, kept on the phone so the app opens with numbers
+/// (and says how old they are) when the server can't be reached. It holds what the
+/// screens show: balances and trades. Never the operator token.
+enum Saved {
+    private static var file: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("last-overview.json")
+    }
+
+    static func load() -> (overview: Overview, at: Date)? {
+        guard let file, let data = try? Data(contentsOf: file), let overview = try? Decoding.overview(data) else { return nil }
+        let written = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        return (overview, written ?? Clock.parse(overview.generatedAt) ?? Date())
+    }
+
+    static func store(_ data: Data) {
+        guard let file else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    static func clear() {
+        if let file { try? FileManager.default.removeItem(at: file) }
     }
 }
 

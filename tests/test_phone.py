@@ -16,8 +16,10 @@ from signal_bot.phone.model import (
     bot_state,
     bot_view,
     closed_trades,
+    decisions,
     next_decision,
     parse_bots,
+    watch,
 )
 from signal_bot.phone.server import STATIC_DIR, STATIC_FILES, PhoneServer
 
@@ -265,6 +267,105 @@ def test_a_closed_trade_carries_its_plan_and_what_it_risked():
     # a bot that sends only the basics still lists the trade
     assert bare["why"] == "target reached" and bare["exit_kind"] == "target"
     assert bare["risk"] is None and bare["held_seconds"] is None and bare["units"] is None
+
+
+def test_decisions_say_taken_refused_or_missed_in_plain_words():
+    def sig(status, reason=None, **more):
+        return {
+            "id": status + (reason or ""),
+            "symbol": "SOLUSD",
+            "side": "long",
+            "status": status,
+            "reason": reason,
+            "bar_close": "2027-01-12T12:00:00+00:00",
+            "created_at": "2027-01-12T12:00:08+00:00",
+            "entry": "100",
+            "stop": "96",
+            "take_profit": None,
+            **more,
+        }
+
+    rows = decisions(
+        _snapshot(
+            decisions=[
+                sig("triggered", rank=1, batch_size=3, risk_pct=1.0),
+                sig("sl"),
+                sig("pending"),
+                sig("cancelled", "portfolio:correlated_risk", rank=3, batch_size=3),
+                sig("cancelled", "portfolio:loss_streak_pause:7 until 2026-12-22T13:"),
+                sig("cancelled", "circuit_breaker:portfolio_loss_pause: 7 losing"),
+                sig("cancelled", "portfolio:some_new_rule"),
+                sig("cancelled", "ioc_no_liquidity"),
+                sig("expired", "stale_on_restart"),
+                sig("cancelled", "insufficient_margin"),
+                sig("expired_no_fill", bar_close=None),
+            ]
+        )
+    )
+    assert [(r["outcome"], r["state"]) for r in rows[:3]] == [
+        ("taken", "open"),
+        ("taken", "closed"),
+        ("taken", "placing"),
+    ]
+    assert rows[0]["rank"] == 1 and rows[0]["of"] == 3 and rows[0]["side"] == "Long"
+    assert rows[0]["at"] == "2027-01-12T12:00:00+00:00" and rows[0]["why"] is None
+    assert [(r["outcome"], r["why"]) for r in rows[3:]] == [
+        ("refused", "it was too similar to trades already open"),
+        ("refused", "the bot was paused after a run of losses"),
+        ("refused", "a safety check was holding new trades back"),
+        ("refused", "some new rule"),
+        ("missed", "nobody was selling at that price, so the order was not filled"),
+        ("missed", "the bot restarted before it could send the order"),
+        ("missed", "the order was not filled (insufficient margin)"),
+        ("missed", "the order was not filled"),
+    ]
+    assert rows[-1]["at"] == "2027-01-12T12:00:08+00:00"  # no bar recorded: when it was made
+    assert decisions(_snapshot()) is None  # a bot from before it reported decisions
+    assert len(decisions(_snapshot(decisions=[sig("sl")] * 500))) == 60
+
+
+def test_watch_ranks_coins_by_how_close_they_are_to_a_trade():
+    def coin(symbol, close, long_at, short_at, **more):
+        return {
+            "symbol": symbol,
+            "tradable": True,
+            "ready": True,
+            "as_of": "2027-01-12T12:00:00+00:00",
+            "close": close,
+            "long_at": long_at,
+            "short_at": short_at,
+            **more,
+        }
+
+    snap = _snapshot(
+        trend={
+            "params": {"entry_lookback": 55, "breakout_volume_mult": 1.5},
+            "watch": [
+                coin("BTCUSDT", 100.0, 110.0, 95.0),  # 5% from a short
+                coin("ETHUSDT", 200.0, 202.0, 150.0),  # 1% from a long: nearest
+                coin("SOLUSDT", 50.0, 50.1, 40.0),  # nearer still, but already held
+                coin("XRPUSDT", 2.0, 2.2, None),  # no shorts on this strategy
+                coin("NEWUSDT", None, None, None, ready=False),
+            ],
+        }
+    )
+    out = watch(snap, [{"symbol": "SOLUSD"}])
+    assert [c["symbol"] for c in out["coins"]] == [
+        "ETHUSDT",
+        "BTCUSDT",
+        "XRPUSDT",
+        "SOLUSDT",
+        "NEWUSDT",
+    ]
+    eth, btc, xrp, sol, new = out["coins"]
+    assert eth["side"] == "Long" and eth["gap_pct"] == pytest.approx(1.0) and not eth["held"]
+    assert btc["side"] == "Short" and btc["gap_pct"] == pytest.approx(5.0)
+    assert btc["long_gap_pct"] == pytest.approx(10.0)
+    assert xrp["short_gap_pct"] is None and xrp["gap_pct"] == pytest.approx(10.0)
+    assert sol["held"] and sol["ready"] and not new["ready"] and new["gap_pct"] is None
+    assert out["as_of"] == "2027-01-12T12:00:00+00:00"
+    assert out["volume_mult"] == 1.5 and out["lookback"] == 55
+    assert watch(_snapshot(), []) is None  # a bot from before it reported the levels
 
 
 def test_unreachable_bot_and_a_bot_with_no_account():

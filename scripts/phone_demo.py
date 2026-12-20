@@ -134,6 +134,68 @@ def _trades(seed: int, scale: float, now: datetime) -> list[dict]:
     return out
 
 
+def _decisions(seed: int, trades: list[dict], positions: list[dict], now: datetime) -> list[dict]:
+    """Signals as a bot reports them: the ones behind its trades, and some it turned down."""
+    close = now.replace(minute=0, second=0, microsecond=0)
+    close -= timedelta(hours=close.hour % 4)
+
+    def row(i, symbol, side, status, reason=None, bars_ago=0, rank=1, of=1):
+        return {
+            "id": f"sig-{seed}-{i}",
+            "symbol": symbol,
+            "side": side,
+            "status": status,
+            "reason": reason,
+            "bar_close": (close - timedelta(hours=4 * bars_ago)).isoformat(),
+            "created_at": (
+                close - timedelta(hours=4 * bars_ago) + timedelta(seconds=8)
+            ).isoformat(),
+            "rank": rank,
+            "batch_size": of,
+            "strength": 1.2,
+            "risk_pct": 0.0 if reason else 1.0,
+            "entry": "100",
+            "stop": "96",
+            "take_profit": "106",
+        }
+
+    out = [
+        row(f"p{i}", p["symbol"], p["side"], "triggered", bars_ago=5)
+        for i, p in enumerate(positions)
+    ]
+    out.append(row("r1", "AVAXUSD", "buy", "cancelled", "portfolio:correlated_risk", 5, 3, 3))
+    out.append(row("r2", "LTCUSD", "sell", "cancelled", "portfolio:max_entries_per_bar", 2, 2, 2))
+    out.append(row("r3", "BNBUSD", "buy", "cancelled", "ioc_no_liquidity", 9))
+    for i, t in enumerate(trades[:4]):
+        kind = {"tp_hit": "tp", "sl_hit": "sl"}[t["exit_reason"]]
+        opened = datetime.fromisoformat(t["opened_at"])
+        bars = max(0, int((close - opened).total_seconds() // 14400) + 1)
+        out.append({**row(i, t["symbol"], t["side"], kind, bars_ago=bars), "id": t["id"]})
+    return sorted(out, key=lambda d: d["created_at"], reverse=True)
+
+
+def _watch(seed: int, now: datetime) -> list[dict]:
+    """Each coin's last close and the prices that would open a trade."""
+    rng = random.Random(seed * 7)
+    close_at = now.replace(minute=0, second=0, microsecond=0)
+    close_at -= timedelta(hours=close_at.hour % 4)
+    out = []
+    for coin, price in {"SOLUSD": 195.68, **PRICES}.items():
+        up, down = rng.uniform(0.002, 0.09), rng.uniform(0.004, 0.12)
+        out.append(
+            {
+                "symbol": coin,
+                "tradable": True,
+                "ready": True,
+                "as_of": close_at.isoformat(),
+                "close": price,
+                "long_at": price * (1 + up),
+                "short_at": price * (1 - down),
+            }
+        )
+    return out
+
+
 def _pos(coid, symbol, side, size, cv, entry, mark, stop, target) -> dict:
     return {
         "client_order_id": coid,
@@ -180,8 +242,13 @@ def _snapshot(kind, label, initial, equity, seed, positions, now, **extra) -> di
             "unrealized": sum(_unrealized(p) for p in positions),
         },
         "equity_curve": _curve(initial, equity, 12, seed, now),
-        "trades": _trades(seed, initial * 0.0105, now),
-        "protection": positions,
+        "trades": (trades := _trades(seed, initial * 0.0105, now)),
+        "decisions": _decisions(seed, trades, positions, now),
+        "trend": {
+            "params": {"entry_lookback": 55, "breakout_volume_mult": 0.0},
+            "watch": _watch(seed, now),
+        },
+        "protection": [{**p, "signal_id": f"sig-{seed}-p{i}"} for i, p in enumerate(positions)],
         "orders": [
             {
                 "client_order_id": p["client_order_id"],

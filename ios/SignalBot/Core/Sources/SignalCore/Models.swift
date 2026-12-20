@@ -89,11 +89,15 @@ public struct Bot: Decodable, Sendable, Identifiable {
     public var components: [Component]?
     public var orders: [Order]?
     public var audit: [AuditEntry]?
+    /// Signals the strategy saw, newest first. Nil from a bot that doesn't report them yet.
+    public var decisions: [Decision]?
+    /// How far each coin is from opening a trade. Nil from a bot that doesn't report it yet.
+    public var watch: Watch?
 
     enum CodingKeys: String, CodingKey {
         case n, name, kind, online, error, state, label, strategy, venue, overall, balance, initial
         case openPnl = "open_pnl", today, todayPct = "today_pct", total, totalPct = "total_pct", other
-        case curve, open, closed, stats, limits, components, orders, audit
+        case curve, open, closed, stats, limits, components, orders, audit, decisions, watch
     }
 
     public var id: Int { n }
@@ -170,11 +174,13 @@ public struct Position: Decodable, Sendable, Identifiable, Hashable {
     public var stopUpdatedAt: String?
     public var timeStopAt: String?
     public var openedAt: String?
+    /// The signal that opened it (the same id as its decision).
+    public var signal: String?
 
     enum CodingKeys: String, CodingKey {
         case id, symbol, side, units, entry, mark, stop, initialStop = "initial_stop", target, pnl, r, pct
         case value, risk, stopMode = "stop_mode", protected, protective
-        case stopUpdatedAt = "stop_updated_at", timeStopAt = "time_stop_at", openedAt = "opened_at"
+        case stopUpdatedAt = "stop_updated_at", timeStopAt = "time_stop_at", openedAt = "opened_at", signal
     }
 
     public var coin: String { symbol ?? "—" }
@@ -248,6 +254,77 @@ public struct Trade: Decodable, Sendable, Identifiable, Hashable {
         guard let money = pnl(at: price), let risk, risk > 0 else { return nil }
         return money / risk
     }
+}
+
+/// One signal the strategy saw at a 4-hour close, and what the bot did with it.
+public struct Decision: Decodable, Sendable, Identifiable, Hashable {
+    public var decisionID: String?
+    public var symbol: String?
+    public var side: String?
+    /// The 4-hour close it was decided at.
+    public var at: String?
+    /// taken, refused (the bot's own rules said no) or missed (the order went out, no trade came of it).
+    public var outcome: String?
+    /// For a taken one: placing, open, closed or checking.
+    public var state: String?
+    /// Why it was refused or missed, to finish the sentence "Passed on it: ...".
+    public var why: String?
+    public var rank: Int?
+    public var of: Int?
+    public var riskPct: Double?
+    public var entry: Double?
+    public var stop: Double?
+    public var target: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case decisionID = "id", symbol, side, at, outcome, state, why, rank, of, riskPct = "risk_pct", entry, stop, target
+    }
+
+    public var id: String { decisionID ?? "\(symbol ?? "")|\(at ?? "")|\(side ?? "")" }
+    public var isLong: Bool { (side ?? "Long") == "Long" }
+    public var wasTaken: Bool { outcome == "taken" }
+}
+
+/// Each coin's distance from the price that would open a trade, nearest first.
+public struct Watch: Decodable, Sendable {
+    /// The 4-hour close the prices are from.
+    public var asOf: String?
+    /// When set, a breakout also needs this many times the usual volume.
+    public var volumeMult: Double?
+    public var lookback: Int?
+    public var coins: [WatchCoin]?
+
+    enum CodingKeys: String, CodingKey { case asOf = "as_of", volumeMult = "volume_mult", lookback, coins }
+    public var all: [WatchCoin] { coins ?? [] }
+}
+
+public struct WatchCoin: Decodable, Sendable, Identifiable, Hashable {
+    public var symbol: String?
+    public var close: Double?
+    /// A close above this opens a long.
+    public var longAt: Double?
+    /// A close below this opens a short. Nil when the strategy takes no shorts.
+    public var shortAt: Double?
+    public var longGapPct: Double?
+    public var shortGapPct: Double?
+    /// The smaller of the two gaps, and which side it is.
+    public var gapPct: Double?
+    public var side: String?
+    public var ready: Bool?
+    /// The bot is already in a trade on this coin, so it won't open another.
+    public var held: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case symbol, close, longAt = "long_at", shortAt = "short_at", longGapPct = "long_gap_pct"
+        case shortGapPct = "short_gap_pct", gapPct = "gap_pct", side, ready, held
+    }
+
+    public var id: String { symbol ?? "coin" }
+    public var isReady: Bool { ready ?? false }
+    public var isHeld: Bool { held ?? false }
+    public var nearestIsLong: Bool { (side ?? "Long") == "Long" }
+    /// The price the next close has to pass, on the nearer side.
+    public var trigger: Double? { nearestIsLong ? longAt : shortAt }
 }
 
 public struct Stats: Decodable, Sendable {

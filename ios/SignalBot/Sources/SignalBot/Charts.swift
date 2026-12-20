@@ -337,3 +337,88 @@ struct TradeBar: View {
         .minimumScaleFactor(0.75)
     }
 }
+
+/// Several bots' balances as percent change on one scale: one line each, in the bot's
+/// own colour, around a zero line. The table under the chart names every line.
+struct CompareChart: View {
+    let series: [CompareSeries]
+
+    var body: some View {
+        if series.isEmpty {
+            Text("No balance history to compare yet")
+                .font(Typo.note)
+                .foregroundStyle(Theme.muted)
+                .frame(maxWidth: .infinity, minHeight: 150)
+        } else {
+            Canvas { ctx, size in draw(&ctx, size) }
+                .frame(height: 220)
+                .accessibilityLabel(series.map { "\($0.name) \(Money.pct($0.change))" }.joined(separator: ", "))
+        }
+    }
+
+    private func draw(_ ctx: inout GraphicsContext, _ size: CGSize) {
+        let axisW: CGFloat = 52
+        let footer: CGFloat = 22
+        let w = size.width - axisW
+        let h = size.height - footer
+        let values: [Double] = series.flatMap { $0.points.map(\.value) } + [0.0]
+        var lo = values.min() ?? -1
+        var hi = values.max() ?? 1
+        if hi - lo < 0.2 { lo -= 0.1; hi += 0.1 }
+        let pad = (hi - lo) * 0.1
+        lo -= pad
+        hi += pad
+        let t0 = series.compactMap { $0.points.first?.time }.min() ?? 0
+        let t1 = series.compactMap { $0.points.last?.time }.max() ?? 1
+        func x(_ t: Double) -> CGFloat { CGFloat((t - t0) / max(t1 - t0, 1)) * w }
+        func y(_ v: Double) -> CGFloat { 6 + CGFloat((hi - v) / (hi - lo)) * (h - 12) }
+
+        // a quiet grid: the top and bottom of the range, and a firmer zero line
+        for v in [hi - pad, lo + pad] where abs(v) > (hi - lo) * 0.08 {
+            var grid = Path()
+            grid.move(to: CGPoint(x: 0, y: y(v)))
+            grid.addLine(to: CGPoint(x: w, y: y(v)))
+            ctx.stroke(grid, with: .color(Theme.line), style: StrokeStyle(lineWidth: 1, dash: [2, 4]))
+            ctx.draw(Text(Money.pct(v)).font(.system(size: 11)).foregroundColor(Theme.muted),
+                     at: CGPoint(x: w + 6, y: y(v)), anchor: .leading)
+        }
+        var zero = Path()
+        zero.move(to: CGPoint(x: 0, y: y(0)))
+        zero.addLine(to: CGPoint(x: w, y: y(0)))
+        ctx.stroke(zero, with: .color(Theme.muted.opacity(0.7)), lineWidth: 1)
+        ctx.draw(Text("0%").font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.text),
+                 at: CGPoint(x: w + 6, y: y(0)), anchor: .leading)
+
+        // the real-money bot is drawn last, so its line is never hidden under another
+        for s in series.sorted(by: { !$0.isLive && $1.isLive }) {
+            var line = Path()
+            for (i, p) in s.points.enumerated() {
+                let pt = CGPoint(x: x(p.time), y: y(p.value))
+                if i == 0 { line.move(to: pt) } else { line.addLine(to: pt) }
+            }
+            let color = Theme.series(s.bot)
+            ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            if let last = s.points.last {
+                let end = CGPoint(x: x(last.time), y: y(last.value))
+                ctx.fill(Path(ellipseIn: CGRect(x: end.x - 5, y: end.y - 5, width: 10, height: 10)), with: .color(Theme.bg))
+                ctx.fill(Path(ellipseIn: CGRect(x: end.x - 3.5, y: end.y - 3.5, width: 7, height: 7)), with: .color(color))
+            }
+        }
+
+        let short = t1 - t0 < 2 * 86400
+        for f in [0.0, 0.5, 1.0] {
+            let date = Date(timeIntervalSince1970: t0 + (t1 - t0) * f)
+            let anchor: UnitPoint = f == 0 ? .leading : (f == 1 ? .trailing : .center)
+            ctx.draw(Text(short ? Clock.time(date) : Clock.when(date, time: false)).font(.system(size: 11)).foregroundColor(Theme.muted),
+                     at: CGPoint(x: CGFloat(f) * w, y: h + 13), anchor: anchor)
+        }
+    }
+}
+
+/// The swatch that ties a row to its line in `CompareChart`.
+struct SeriesSwatch: View {
+    let bot: Int
+    var body: some View {
+        Capsule().fill(Theme.series(bot)).frame(width: 16, height: 4).accessibilityHidden(true)
+    }
+}

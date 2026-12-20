@@ -13,12 +13,13 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import func, select
 
-from signal_bot.db.models import Fill, Order, TradeResult
+from signal_bot.db.models import Fill, Order, Signal, TradeResult
 from signal_bot.observability import metrics
 from signal_bot.observability.logging import JsonFormatter, bind
 from signal_bot.observability.positions import PositionView
 from signal_bot.observability.server import OpsServer
 from signal_bot.observability.status import StatusService
+from signal_bot.phone.model import BotConfig, bot_view
 from tests.harness import Harness
 
 TOKEN = "t0ken-for-tests"
@@ -295,6 +296,64 @@ async def test_a_closed_trade_carries_the_plan_it_was_opened_with(ops):
     assert stopped["entry_slippage_bps"] == 1.5 and stopped["stop_mode"] == "fixed"
     assert orphan["net_pnl"] == 20 and orphan["opened_at"] is None
     assert orphan["initial_stop"] is None and orphan["take_profit"] is None
+
+
+async def test_status_lists_decisions_taken_and_refused(ops):
+    h, client, view = ops
+    taken = await h.make_signal()
+    await h.submit(taken)
+    await view.drain()
+    async with h.raw_factory() as session:
+        session.add(
+            Signal(
+                id=uuid.uuid4(),
+                symbol="DOGEUSDT",
+                side="short",
+                entry=Decimal("0.05"),
+                stop_loss=Decimal("0.052"),
+                take_profit=Decimal("0.047"),
+                leverage=5,
+                risk_pct=Decimal("0"),
+                account_size_assumed=Decimal("10000"),
+                est_hold_minutes=240,
+                pattern_features={
+                    "bar_close": "2026-11-20T08:00:00+00:00",
+                    "rank": 2,
+                    "batch_size": 3,
+                    "strength": 1.4,
+                },
+                created_at=datetime(2031, 1, 1, tzinfo=timezone.utc),  # newest
+                status="cancelled",
+                cancelled_reason="portfolio:correlated_risk",
+                strategy="trend_breakout",
+            )
+        )
+        await session.commit()
+    refused, accepted = (await (await client.get("/api/status")).json())["decisions"]
+    assert refused["symbol"] == "DOGEUSDT" and refused["status"] == "cancelled"
+    assert refused["reason"] == "portfolio:correlated_risk" and refused["rank"] == 2
+    assert refused["bar_close"] == "2026-11-20T08:00:00+00:00"
+    assert float(refused["take_profit"]) == 0.047
+    assert accepted["id"] == str(taken.id) and accepted["status"] == "triggered"
+    assert accepted["reason"] is None and accepted["bar_close"] is None
+
+
+async def test_the_phone_app_reads_what_a_real_bot_reports(ops):
+    """The bot's own status, not sample data, through the phone service's shaping."""
+    h, client, view = ops
+    sig = await h.make_signal()
+    await h.submit(sig)
+    await view.drain()
+    snapshot = await (await client.get("/api/status")).json()
+    cfg = BotConfig(2, "Main", "paper", "http://bot:8080")
+    shaped = bot_view(cfg, snapshot, datetime.now(timezone.utc))
+    [decision] = shaped["decisions"]
+    assert decision["id"] == str(sig.id) and decision["outcome"] == "taken"
+    assert decision["state"] == "open" and decision["side"] == "Long" and decision["why"] is None
+    [held] = shaped["open"]
+    assert held["signal"] == str(sig.id) and held["opened_at"]  # the decision finds its position
+    assert shaped["watch"] is None  # no trend pipeline in this harness
+    assert shaped["closed"] == [] and shaped["online"] is True
 
 
 def test_position_mark_is_latest_4h_close_in_venue_prices():

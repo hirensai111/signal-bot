@@ -284,7 +284,7 @@ struct HomeScreen: View {
                         StateBanner(bot: live, gap: .first)
                     }
                 }
-                Block("Bots", trailing: { BlockNote("Today · balance") }) {
+                Block("Bots", trailing: { BlockNav(title: "Compare", route: .compare) }) {
                     Rows(items: o.allBots) { b in
                         NavigationLink(value: Route.bot(b.n)) { BotRow(bot: b) }.buttonStyle(.plain)
                     }
@@ -708,6 +708,8 @@ struct BotScreen: View {
                     dipCard(bot)
                     money(bot)
                     positions(bot)
+                    watching(bot)
+                    decided(bot)
                     limits(bot)
                     lastTrades(bot)
                 } else {
@@ -786,6 +788,36 @@ struct BotScreen: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+        }
+    }
+
+    private func watching(_ bot: Bot) -> some View {
+        let near = (bot.watch?.all ?? []).filter { $0.isReady && !$0.isHeld }
+        return Block("Closest to a trade", trailing: {
+            if let all = bot.watch?.all, !all.isEmpty { BlockNav(title: "All \(all.count) coins", route: .watch(bot.n)) }
+        }) {
+            if bot.watch == nil {
+                EmptyNote("Shows once the server has the update that reports how far each coin is from a breakout.")
+            } else if near.isEmpty {
+                EmptyNote("No coin can open a new trade right now.")
+            } else {
+                Rows(items: Array(near.prefix(3))) { WatchRow(coin: $0) }
+            }
+        }
+    }
+
+    private func decided(_ bot: Bot) -> some View {
+        let last = Array((bot.decisions ?? []).prefix(3))
+        return Block("Last decisions", trailing: {
+            if !last.isEmpty { BlockNav(title: "See all", route: .decisions(bot.n)) }
+        }) {
+            if bot.decisions == nil {
+                EmptyNote("Shows once the server has the update that reports each decision.")
+            } else if last.isEmpty {
+                EmptyNote("No coin has broken out yet, so there has been nothing to decide.")
+            } else {
+                Rows(items: last) { DecisionRow(bot: bot, decision: $0, showTime: true) }
             }
         }
     }
@@ -1236,5 +1268,307 @@ struct SettingsView: View {
         }
         .onAppear { draft = store.address }
         .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Compare bots
+
+struct CompareScreen: View {
+    @EnvironmentObject private var store: Store
+    @State private var range: ChartRange = .month
+
+    var body: some View {
+        Screen {
+            if let o = store.overview {
+                let series = Insights.compare(o, range: range)
+                VStack(spacing: 10) {
+                    CompareChart(series: series)
+                    Picker("Range", selection: $range) {
+                        ForEach(ChartRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .placed(.first)
+                Footnote("Each line is a bot's balance as percent change since the start of the range, or since the bot started if that is later. Real and paper money are on the same scale.")
+                    .placed()
+                Block("Side by side", trailing: { BlockNote(rangeWords) }) {
+                    if series.isEmpty {
+                        EmptyNote("No bot has enough balance history to compare yet.")
+                    } else {
+                        Rows(items: series.sorted { $0.change > $1.change }) { s in
+                            NavigationLink(value: Route.bot(s.bot)) { row(s, o) }.buttonStyle(.plain)
+                        }
+                    }
+                }
+                let missing = o.allBots.filter { b in !series.contains { $0.bot == b.n } }
+                if !missing.isEmpty {
+                    Footnote("Not shown: \(missing.map(\.shortTitle).joined(separator: ", ")). \(missing.count == 1 ? "It has" : "They have") no balance history in this range.")
+                        .placed()
+                }
+            }
+        }
+        .navigationTitle("Compare bots")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var rangeWords: String {
+        switch range {
+        case .day: return "Last day"
+        case .week: return "Last week"
+        case .month: return "Last month"
+        case .all: return "Since the start"
+        }
+    }
+
+    private func row(_ s: CompareSeries, _ o: Overview) -> some View {
+        let started = Date(timeIntervalSince1970: s.since)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                SeriesSwatch(bot: s.bot)
+                BotBadge(n: s.bot, live: s.isLive, small: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(o.bot(s.bot)?.title ?? s.name).font(Typo.title).lineLimit(1)
+                    Text("Since \(Clock.when(started, time: false))").font(Typo.small).foregroundStyle(Theme.muted)
+                }
+                Spacer(minLength: 8)
+                ChangePill(text: Money.pct(s.change), up: s.change >= 0)
+                Chevron()
+            }
+            HStack(alignment: .top, spacing: 10) {
+                KeyValue("Biggest dip") { PlainValue(s.dip < 0 ? Money.pct(s.dip) : "None", color: s.dip < 0 ? Theme.down : Theme.text) }
+                KeyValue("Win rate", note: "\(s.stats.wins) of \(s.stats.count) trades") {
+                    PlainValue(s.stats.winRate.map { String(format: "%.0f%%", $0) } ?? "—")
+                }
+                KeyValue("Average trade") { PlainValue(Money.r(s.stats.averageR), color: Theme.tone(s.stats.averageR)) }
+            }
+        }
+        .foregroundStyle(Theme.text)
+        .padding(Space.inset)
+        .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Closest to a trade
+
+/// One coin: which way it is nearer to breaking out, the price it has to pass, how far.
+struct WatchRow: View {
+    @EnvironmentObject private var store: Store
+    let coin: WatchCoin
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(Insights.coinKey(coin.symbol)).font(Typo.title)
+                    if coin.isHeld {
+                        Tag(text: "In a trade")
+                    } else if coin.isReady {
+                        SideTag(isLong: coin.nearestIsLong)
+                    }
+                }
+                note.font(Typo.small).foregroundStyle(Theme.muted).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            if coin.isReady, let gap = coin.gapPct {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(String(format: "%.1f%%", gap)).font(Typo.title).monospacedDigit()
+                    Text("away").font(Typo.small).foregroundStyle(Theme.muted)
+                }
+            }
+        }
+        .row()
+        .accessibilityElement(children: .combine)
+    }
+
+    private var note: Text {
+        if !coin.isReady { return Text("Not enough price history yet to judge.") }
+        let rule = Text("\(coin.nearestIsLong ? "Opens a long" : "Opens a short") on a close \(coin.nearestIsLong ? "above" : "below") ")
+            + inlineMoney(coin.trigger, rate: store.rate, price: true)
+        return coin.isHeld ? Text("Already open, so no new trade here. ") + rule : rule
+    }
+}
+
+struct WatchScreen: View {
+    @EnvironmentObject private var store: Store
+    let n: Int
+
+    var body: some View {
+        let bot = store.overview?.bot(n)
+        Screen {
+            if let watch = bot?.watch {
+                Banner(title: "Prices from the 4-hour close at \(Clock.when(watch.asOf)) IST",
+                       message: "A trade opens only when a 4-hour candle closes past the level. A price that crosses it and comes back before the close opens nothing.",
+                       tone: .info)
+                    .placed(.first)
+                Block("Nearest first", trailing: { BlockNote("\(watch.all.count) coins") }) {
+                    if watch.all.isEmpty {
+                        EmptyNote("This bot is not watching any coin.")
+                    } else {
+                        Rows(items: watch.all) { coin in
+                            VStack(alignment: .leading, spacing: 0) {
+                                WatchRow(coin: coin)
+                                if coin.isReady { otherSide(coin) }
+                            }
+                        }
+                    }
+                    Footnote(rules(watch))
+                }
+            } else {
+                EmptyNote("This shows once the server has the update that reports how far each coin is from a breakout.")
+                    .placed(.first)
+            }
+        }
+        .navigationTitle("Closest to a trade")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The farther side, in small print under the row.
+    @ViewBuilder private func otherSide(_ coin: WatchCoin) -> some View {
+        let long = !coin.nearestIsLong
+        if let level = long ? coin.longAt : coin.shortAt, let gap = long ? coin.longGapPct : coin.shortGapPct {
+            (Text("\(long ? "A long" : "A short") needs a close \(long ? "above" : "below") ")
+                + inlineMoney(level, rate: store.rate, price: true)
+                + Text(String(format: ", %.1f%% away.", gap)))
+                .font(Typo.small)
+                .foregroundStyle(Theme.muted)
+                .monospacedDigit()
+                .padding(.horizontal, Space.inset)
+                .padding(.bottom, 12)
+        } else if coin.shortAt == nil {
+            Text("This bot takes no shorts.")
+                .font(Typo.small).foregroundStyle(Theme.muted)
+                .padding(.horizontal, Space.inset).padding(.bottom, 12)
+        }
+    }
+
+    private func rules(_ watch: Watch) -> String {
+        var text = "The level is the highest high (for a long) or lowest low (for a short) of the last \(watch.lookback ?? 55) four-hour candles, so it moves as new candles close."
+        if let mult = watch.volumeMult {
+            text += String(format: " A breakout also needs %.1f times the usual volume.", mult)
+        }
+        return text + " A coin past its level can still be turned down by the safety limits."
+    }
+}
+
+// MARK: - Decisions
+
+/// One signal and what the bot did with it. Opens the trade when it led to one.
+struct DecisionRow: View {
+    let bot: Bot
+    let decision: Decision
+    var showTime = false
+
+    var body: some View {
+        if let route {
+            NavigationLink(value: route) { content(linked: true) }.buttonStyle(.plain)
+        } else {
+            content(linked: false)
+        }
+    }
+
+    private func content(linked: Bool) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(Insights.coinKey(decision.symbol)).font(Typo.title)
+                    SideTag(isLong: decision.isLong)
+                }
+                Text(detail).font(Typo.small).foregroundStyle(Theme.muted).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            verdict
+            if linked { Chevron() }
+        }
+        .row()
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var verdict: some View {
+        switch decision.outcome {
+        case "taken": StatusLabel(text: "Taken", health: .ok)
+        case "missed": StatusLabel(text: "Missed", health: .warn)
+        default:
+            Label { Text("Passed") } icon: { Image(systemName: "minus.circle") }
+                .font(Typo.noteStrong)
+                .foregroundStyle(Theme.muted)
+        }
+    }
+
+    private var detail: String {
+        let when = showTime ? "\(Clock.when(decision.at)) · " : ""
+        switch decision.outcome {
+        case "taken":
+            switch decision.state {
+            case "open": return when + "Open now"
+            case "placing": return when + "Order being placed"
+            case "checking": return when + "Order being checked"
+            default: return when + "Since closed"
+            }
+        case "missed": return when + (decision.why ?? "the order was not filled").capitalizedFirst + "."
+        default: return when + "Because \(decision.why ?? "a rule refused it")."
+        }
+    }
+
+    /// The open position or the closed trade this decision turned into.
+    private var route: Route? {
+        guard decision.wasTaken, let id = decision.decisionID else { return nil }
+        if let open = bot.positions.first(where: { $0.signal == id }) { return .position(bot: bot.n, id: open.id) }
+        if bot.trades.contains(where: { $0.tradeID == id }) { return .trade(bot: bot.n, id: id) }
+        return nil
+    }
+}
+
+struct DecisionsScreen: View {
+    @EnvironmentObject private var store: Store
+    let n: Int
+
+    var body: some View {
+        let bot = store.overview?.bot(n)
+        Screen {
+            if let bot, let all = bot.decisions {
+                let bars = Insights.decisionBars(all, now: Date())
+                Figures {
+                    KeyValue("Breakouts seen") { PlainValue("\(all.count)") }
+                    KeyValue("Taken") { PlainValue("\(all.filter(\.wasTaken).count)", color: Theme.up) }
+                    KeyValue("Passed or missed") { PlainValue("\(all.filter { !$0.wasTaken }.count)") }
+                }
+                .placed(.first)
+                Footnote("The bot checks every coin at each 4-hour close. A coin that breaks out is listed here, with whether the bot took the trade and, if not, why.")
+                    .placed()
+                if bars.isEmpty {
+                    EmptyNote("No coin has broken out yet, so there has been nothing to decide.").placed(.section)
+                }
+                ForEach(bars) { bar in
+                    if bar.quietAfter > 0 { quiet(bar.quietAfter) }
+                    Block(bar.at.map { "\(Clock.when($0)) IST" } ?? "Time not recorded", trailing: { BlockNote(tally(bar)) }) {
+                        Rows(items: bar.decisions) { DecisionRow(bot: bot, decision: $0) }
+                    }
+                }
+                if all.count >= 60 {
+                    Footnote("These are the newest 60 breakouts.").placed()
+                }
+            } else {
+                EmptyNote("This shows once the server has the update that reports each decision.").placed(.first)
+            }
+        }
+        .navigationTitle("Decisions")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func tally(_ bar: DecisionBar) -> String {
+        "\(bar.decisions.filter(\.wasTaken).count) of \(bar.decisions.count) taken"
+    }
+
+    /// The closes in between, at which no coin broke out.
+    private func quiet(_ closes: Int) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "moon.zzz").font(Typo.small)
+            Text("\(closes) \(closes == 1 ? "close" : "closes") with no breakout")
+                .font(Typo.small)
+        }
+        .foregroundStyle(Theme.muted)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .placed(.section)
+        .accessibilityElement(children: .combine)
     }
 }

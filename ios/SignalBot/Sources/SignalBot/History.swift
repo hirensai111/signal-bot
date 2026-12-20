@@ -1,5 +1,7 @@
+import CoreTransferable
 import SignalCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - History: every closed trade, and what they add up to
 
@@ -24,6 +26,7 @@ struct HistoryScreen: View {
                 } else {
                     let stats = Insights.stats(trades)
                     summary(trades, stats, who: store.historyBot.flatMap { o.bot($0)?.title } ?? "all bots")
+                    more(trades, o)
                     numbers(stats)
                     extremes(stats)
                     if coin == nil { coins(trades) }
@@ -111,6 +114,43 @@ struct HistoryScreen: View {
         .foregroundStyle(Theme.text)
         .card()
         .placed()
+    }
+
+    /// The calendar, and the trades on screen as a spreadsheet file.
+    private func more(_ trades: [TradeRef], _ o: Overview) -> some View {
+        let names = Dictionary(uniqueKeysWithValues: o.allBots.map { ($0.n, $0.title) })
+        let file = TradesFile(text: Insights.csv(trades, names: names, rate: store.rate),
+                              name: "Signal Bot trades \(Clock.dayKey(Date()))")
+        return VStack(spacing: 0) {
+            NavigationLink(value: Route.calendar) {
+                moreRow("calendar", "Calendar", "Each day's result, month by month") { Chevron() }
+            }
+            .buttonStyle(.plain)
+            Hairline()
+            ShareLink(item: file, preview: SharePreview(file.name)) {
+                moreRow("square.and.arrow.up", "Export these \(trades.count) trades", "A spreadsheet file with prices, fees and results") { EmptyView() }
+            }
+            .buttonStyle(.plain)
+        }
+        .listCard()
+        .placed()
+    }
+
+    private func moreRow<Trailing: View>(_ symbol: String, _ title: String, _ note: String,
+                                        @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(.body, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 26)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(Typo.title)
+                Text(note).font(Typo.small).foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .row()
     }
 
     private func runText(_ shown: Int, _ streak: Int) -> String {
@@ -458,3 +498,187 @@ struct TradeScreen: View {
         }
     }
 }
+
+/// The trades as a spreadsheet file for the share sheet (Files, Mail, Numbers, Excel).
+struct TradesFile: Transferable {
+    let text: String
+    let name: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .commaSeparatedText) { file in Data(file.text.utf8) }
+            .suggestedFileName { $0.name }
+    }
+}
+
+// MARK: - Calendar: each day's result
+
+struct CalendarScreen: View {
+    @EnvironmentObject private var store: Store
+    @State private var monthKey: String?
+    @State private var dayKey: String?
+
+    var body: some View {
+        Screen {
+            if let o = store.overview {
+                let trades = Insights.trades(o, bot: store.historyBot)
+                let months = Insights.calendarMonths(trades, now: Date())
+                let key = monthKey.flatMap { months.contains($0) ? $0 : nil } ?? months.first ?? ""
+                BotChips(selected: $store.historyBot, allLabel: "All bots")
+                if let grid = Insights.month(trades, key: key) {
+                    pager(grid, months, key)
+                    totals(grid)
+                    table(grid)
+                    Footnote("Each day shows the result of the trades that closed on it, after fees, in India time. Open trades are not counted until they close.")
+                        .placed()
+                    day(trades, grid)
+                }
+            }
+        }
+        .navigationTitle("Calendar")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    // MARK: Month
+
+    private func pager(_ grid: MonthGrid, _ months: [String], _ key: String) -> some View {
+        let at = months.firstIndex(of: key) ?? 0
+        return HStack {
+            step("chevron.left", "Earlier month", to: at + 1 < months.count ? months[at + 1] : nil)
+            Spacer()
+            Text(grid.title).font(Typo.section).foregroundStyle(Theme.text).accessibilityAddTraits(.isHeader)
+            Spacer()
+            step("chevron.right", "Later month", to: at > 0 ? months[at - 1] : nil)
+        }
+        .placed(.first)
+    }
+
+    private func step(_ symbol: String, _ label: String, to key: String?) -> some View {
+        Button {
+            monthKey = key
+            dayKey = nil
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(.body, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .background(Theme.s2, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(key == nil ? Theme.muted.opacity(0.4) : Theme.text)
+        .disabled(key == nil)
+        .accessibilityLabel(label)
+    }
+
+    private func totals(_ grid: MonthGrid) -> some View {
+        let days = grid.weeks.flatMap { $0 }.compactMap { $0 }.filter { $0.count > 0 }
+        let good = days.filter { $0.net > 0 }.count
+        return Figures {
+            KeyValue("Month's result") { MoneyText(usd: grid.net, signed: true) }
+            KeyValue("Trades closed", note: "\(grid.wins) won") { PlainValue("\(grid.count)") }
+            KeyValue("Days in profit", note: "of \(days.count) with trades") { PlainValue("\(good)") }
+        }
+        .placed()
+    }
+
+    private func table(_ grid: MonthGrid) -> some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                ForEach(Array(["M", "T", "W", "T", "F", "S", "S"].enumerated()), id: \.offset) { _, letter in
+                    Text(letter).frame(maxWidth: .infinity)
+                }
+                Text("Week").frame(maxWidth: .infinity)
+            }
+            .font(Typo.tag)
+            .foregroundStyle(Theme.muted)
+            .accessibilityHidden(true)
+            ForEach(Array(grid.weeks.enumerated()), id: \.offset) { index, week in
+                HStack(spacing: 4) {
+                    ForEach(Array(week.enumerated()), id: \.offset) { _, cell in
+                        if let cell { dayCell(cell, grid.largest) } else { Color.clear.frame(maxWidth: .infinity, minHeight: 46) }
+                    }
+                    weekCell(grid.weekNet(index), grid.weekCount(index))
+                }
+            }
+        }
+        .padding(10)
+        .background(Theme.s1, in: RoundedRectangle(cornerRadius: Space.radius))
+        .overlay(RoundedRectangle(cornerRadius: Space.radius).stroke(Theme.line))
+        .placed()
+    }
+
+    /// A day: its number, and its result when trades closed on it. The fill is green or
+    /// red and stronger for a bigger day; the sign is also written, so it never rests
+    /// on colour alone.
+    private func dayCell(_ cell: DayResult, _ largest: Double) -> some View {
+        let traded = cell.count > 0
+        let picked = dayKey == cell.key
+        return Button {
+            dayKey = picked ? nil : cell.key
+        } label: {
+            VStack(spacing: 2) {
+                Text("\(cell.day)").font(Typo.tag).foregroundStyle(traded ? Theme.text : Theme.muted)
+                Text(traded ? short(cell.net) : " ")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
+            .monospacedDigit()
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background(fill(cell, largest), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(picked ? Theme.accent : Color.clear, lineWidth: 2))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(traded ? "\(cell.day): \(Money.inr(cell.net, rate: store.rate, sign: true)), \(cell.count) \(cell.count == 1 ? "trade" : "trades")" : "\(cell.day): no trades")
+        .accessibilityAddTraits(picked ? .isSelected : [])
+    }
+
+    private func weekCell(_ net: Double, _ count: Int) -> some View {
+        Text(count > 0 ? short(net) : "—")
+            .font(.system(size: 10, weight: .bold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .foregroundStyle(count > 0 ? Theme.tone(net) : Theme.muted)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background(Theme.s2, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func fill(_ cell: DayResult, _ largest: Double) -> Color {
+        guard cell.count > 0 else { return Theme.bg.opacity(0.5) }
+        if abs(cell.net) < 0.005 { return Theme.s2 }
+        let share = largest > 0 ? abs(cell.net) / largest : 1
+        if cell.net > 0 { return share > 0.66 ? Theme.hex(0x1E7A5E) : share > 0.33 ? Theme.upDim : Theme.upBg }
+        return share > 0.66 ? Theme.hex(0x8A3140) : share > 0.33 ? Theme.downDim : Theme.downBg
+    }
+
+    /// "+₹1.2k", "−₹840": rupees, short enough for a calendar square.
+    private func short(_ usd: Double) -> String {
+        let text = Money.inrShort(abs(usd), rate: store.rate)
+        if abs(usd * store.rate) < 0.5 { return text }
+        return (usd < 0 ? "−" : "+") + text
+    }
+
+    // MARK: One day
+
+    @ViewBuilder private func day(_ trades: [TradeRef], _ grid: MonthGrid) -> some View {
+        if let dayKey, let cell = grid.weeks.flatMap({ $0 }).compactMap({ $0 }).first(where: { $0.key == dayKey }) {
+            let closed = Insights.trades(trades, onDay: dayKey)
+            Block("\(cell.day) \(grid.title)", trailing: {
+                if !closed.isEmpty { BlockNote(Money.inr(cell.net, rate: store.rate, sign: true)) }
+            }) {
+                if closed.isEmpty {
+                    EmptyNote("No trades closed on this day.")
+                } else {
+                    Rows(items: closed) { TradeRow(ref: $0, showBot: store.historyBot == nil) }
+                }
+            }
+        } else {
+            Block("One day's trades") {
+                EmptyNote(grid.count == 0 ? "No trades closed in \(grid.title)." : "Tap a day to see the trades that closed on it.")
+            }
+        }
+    }
+}
+

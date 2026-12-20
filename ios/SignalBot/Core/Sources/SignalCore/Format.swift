@@ -130,6 +130,15 @@ public enum Clock {
 
     public static func time(_ date: Date) -> String { format(date, "HH:mm") }
 
+    /// A day in India time as a key that sorts: "2026-12-20".
+    public static func dayKey(_ date: Date) -> String { format(date, "yyyy-MM-dd") }
+
+    /// "2026-12-20 18:56", for a spreadsheet.
+    public static func stamp(_ text: String?) -> String {
+        guard let d = parse(text) else { return "" }
+        return format(d, "yyyy-MM-dd HH:mm")
+    }
+
     /// "December 2026", and a key that sorts: "2026-12".
     public static func month(_ date: Date) -> (key: String, title: String) {
         (format(date, "yyyy-MM"), format(date, "MMMM yyyy"))
@@ -182,7 +191,8 @@ public enum ChartRange: String, CaseIterable, Sendable {
         guard let span = seconds, let last = points.last else { return points }
         let from = last.time - span
         let inside = points.filter { $0.time >= from }
-        if let before = points.last(where: { $0.time < from }) {
+        // a reading exactly at the start is the start; otherwise carry the last value before it
+        if inside.first?.time != from, let before = points.last(where: { $0.time < from }) {
             return [CurvePoint(time: from, value: before.value)] + inside
         }
         return inside

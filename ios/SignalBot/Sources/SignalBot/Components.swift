@@ -31,6 +31,17 @@ enum Theme {
         guard let v else { return text }
         return v >= 0 ? up : down
     }
+
+    /// One line colour per bot, for charts that draw several bots together. The colour
+    /// belongs to the bot's number, so a bot keeps it whichever others are shown.
+    /// Checked on this background for colour-blind and normal vision (the dataviz
+    /// validator: every neighbouring pair passes); green and red are left out because
+    /// here they mean profit and loss. A sixth bot and beyond share the grey.
+    private static let seriesColours = [hex(0xD28E05), hex(0x338CED), hex(0xE24D8B), hex(0x9887EF), hex(0xE76624)]
+
+    static func series(_ bot: Int) -> Color {
+        (1...seriesColours.count).contains(bot) ? seriesColours[bot - 1] : muted
+    }
 }
 
 /// Text sizes. System text styles, so they follow the phone's text-size setting.
@@ -314,6 +325,17 @@ struct BlockNote: View {
     var body: some View { Text(text).font(Typo.small).foregroundStyle(Theme.muted).monospacedDigit() }
 }
 
+/// A block's link that opens another page.
+struct BlockNav: View {
+    let title: String
+    let route: Route
+
+    var body: some View {
+        NavigationLink(value: route) { Text(title).font(Typo.noteStrong) }
+            .frame(minHeight: 30)
+    }
+}
+
 /// A block's link to more: "See all".
 struct BlockLink: View {
     let title: String
@@ -545,11 +567,16 @@ struct StaleNote: View {
     @EnvironmentObject private var store: Store
 
     var body: some View {
-        if store.lastError != nil, let at = store.fetchedAt {
-            Banner(title: "Can't reach the server right now",
-                   message: "Showing what it said at \(Clock.time(at)) IST. Pull down to try again.",
-                   tone: .bad)
-                .placed(.first)
+        if let at = store.fetchedAt {
+            if store.lastError != nil {
+                Banner(title: "Can't reach the server right now",
+                       message: "These are the numbers saved at \(Clock.when(at)) IST. Check that Tailscale is on, then pull down to try again.",
+                       tone: .bad)
+                    .placed(.first)
+            } else if !store.isLive {
+                Banner(title: "Saved numbers from \(Clock.when(at)) IST", message: "Connecting to your server for new ones.", tone: .info)
+                    .placed(.first)
+            }
         }
     }
 }
@@ -618,9 +645,10 @@ struct UpdatedClock: View {
     @EnvironmentObject private var store: Store
 
     var body: some View {
-        Text(store.overview?.generatedAt.map { "Updated \(Clock.time($0)) IST" } ?? "")
+        let fresh = store.isLive && store.lastError == nil
+        Text(store.overview?.generatedAt.map { fresh ? "Updated \(Clock.time($0)) IST" : "Saved \(Clock.when($0))" } ?? "")
             .font(Typo.small)
-            .foregroundStyle(Theme.muted)
+            .foregroundStyle(fresh ? Theme.muted : Theme.warn)
             .monospacedDigit()
     }
 }

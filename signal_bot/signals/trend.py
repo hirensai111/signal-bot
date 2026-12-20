@@ -157,6 +157,40 @@ def trend_decisions(frame: pd.DataFrame, p: TrendParams, start: int = 0) -> list
     return out
 
 
+def breakout_levels(frame: pd.DataFrame, p: TrendParams) -> dict[str, float | None] | None:
+    """The prices the *next* close must pass for an entry, from the completed bars in *frame*.
+
+    The same rule as :func:`trend_decisions`, read ahead by one bar: a long needs a close
+    above the highest high of the last ``entry_lookback`` bars, a short a close below
+    their lowest low.  With a trend EMA the close must also be on the EMA's side; the
+    next EMA lies between today's EMA and the next close, so the next close is above the
+    next EMA exactly when it is above today's.  The volume and minimum-stop filters
+    depend on the next bar itself, so they are not part of these levels.
+    """
+    if len(frame) < p.entry_lookback + 1:
+        return None
+    recent = frame.iloc[-p.entry_lookback :]
+    upper, lower = float(recent["high"].max()), float(recent["low"].min())
+    close = float(frame["close"].iloc[-1])
+    ema = (
+        float(frame["close"].ewm(span=p.trend_ema, adjust=False).mean().iloc[-1])
+        if p.trend_ema
+        else None
+    )
+    if not (np.isfinite(upper) and np.isfinite(lower) and np.isfinite(close)):
+        return None
+    long_at = upper if ema is None else max(upper, ema)
+    short_at = None if not p.allow_short else (lower if ema is None else min(lower, ema))
+    return {
+        "close": close,
+        "long_at": long_at,
+        "short_at": short_at,
+        "channel_high": upper,
+        "channel_low": lower,
+        "ema": ema,
+    }
+
+
 def trail_stop(side: str, stop: float, best: float, trail_distance: float) -> float:
     """The ratchet both the fill model and the live trailing manager apply: never loosens."""
     if side == "long":

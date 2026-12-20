@@ -144,6 +144,7 @@ def open_positions(snapshot: dict) -> list[dict]:
                 "stop_updated_at": p.get("stop_updated_at"),
                 "time_stop_at": p.get("time_stop_at"),
                 "opened_at": p.get("opened_at"),
+                "signal": p.get("signal_id"),
             }
         )
     return sorted(out, key=lambda x: x["symbol"])
@@ -243,6 +244,153 @@ def trade_stats(trades: list[dict]) -> dict:
         "fees": sum(t["fees"] for t in trades),
         "total_r": sum(t["r"] for t in trades if t["r"] is not None),
     }
+
+
+# ---------------------------------------------------------------------- decisions
+DECISION_LIMIT = 60
+# why the bot did not take a signal, to finish the sentence "Not taken: ..."
+REFUSAL_WORDS = {
+    "no_equity": "the account had no money to size the trade",
+    "portfolio_drawdown_halt": "the balance was too far below its highest point",
+    "loss_streak_pause": "the bot was paused after a run of losses",
+    "weak_breakout": "the breakout was too weak",
+    "invalid_stop": "the stop price was not usable",
+    "symbol_exposed": "it already had a trade on this coin",
+    "symbol_busy_this_bar": "it had only just closed a trade on this coin",
+    "symbol_unmapped": "this coin cannot be traded on the exchange",
+    "max_entries_per_bar": "it had already taken its limit of new trades at that close",
+    "max_positions": "it was already holding the most trades allowed",
+    "stop_beyond_margin_buffer": "the stop was too far away for the leverage",
+    "below_min_contract": "the trade would have been smaller than the exchange's minimum",
+    "max_open_risk": "it would have put too much money at risk at once",
+    "correlated_risk": "it was too similar to trades already open",
+    "max_gross_leverage": "it would have made the total position too large",
+    "portfolio_state_unavailable": "the account could not be read",
+    "portfolio_unavailable": "the account could not be read",
+    "circuit_breaker": "a safety check was holding new trades back",
+    "scheduled_start": "the bot had not reached its start date",
+    "kill_switch_active": "the bot was stopped",
+    "daily_loss_limit_r": "the day's loss limit had been reached",
+    "max_trades_per_day": "the day's trade limit had been reached",
+    "balance_unavailable": "the balance could not be read",
+    "min_balance_usdt": "the balance was below the minimum",
+    "risk_state_unavailable": "the risk limits could not be read",
+}
+# the order went out but no trade came of it
+MISSED_WORDS = {
+    "stale_on_restart": "the bot restarted before it could send the order",
+    "ioc_no_liquidity": "nobody was selling at that price, so the order was not filled",
+    "expired": "the order ran out of time before it was filled",
+}
+TAKEN_STATES = {
+    "pending": "placing",
+    "submitted": "placing",
+    "triggered": "open",
+    "submission_unknown": "checking",
+    "reconcile_required": "checking",
+}
+
+
+def decisions(snapshot: dict) -> list[dict] | None:
+    """Each signal the strategy saw, newest first: taken, refused or missed, and why."""
+    raw = snapshot.get("decisions")
+    if not isinstance(raw, list):
+        return None  # a bot from before it reported them
+    out = []
+    for d in raw[:DECISION_LIMIT]:
+        status = str(d.get("status") or "")
+        reason = str(d.get("reason") or "")
+        rule = reason.removeprefix("portfolio:").split(":")[0].strip()
+        side = str(d.get("side") or "").lower()
+        state = None
+        if status in ("cancelled", "expired", "expired_no_fill"):
+            plain = rule.replace("_", " ")
+            if reason.startswith("portfolio:") or rule in REFUSAL_WORDS:
+                # the bot's own rules said no
+                outcome = "refused"
+                why = REFUSAL_WORDS.get(rule) or plain or "no reason was recorded"
+            else:
+                # it tried, and no trade came of it
+                outcome = "missed"
+                why = MISSED_WORDS.get(rule) or (
+                    f"the order was not filled ({plain})" if plain else "the order was not filled"
+                )
+        else:
+            outcome, why = "taken", None
+            state = TAKEN_STATES.get(status, "closed")
+        out.append(
+            {
+                "id": d.get("id"),
+                "symbol": str(d.get("symbol") or ""),
+                "side": "Long" if side in ("buy", "long") else "Short",
+                "at": d.get("bar_close") or d.get("created_at"),
+                "outcome": outcome,
+                "state": state,
+                "why": why,
+                "rule": rule or None,
+                "rank": d.get("rank"),
+                "of": d.get("batch_size"),
+                "risk_pct": _f(d.get("risk_pct")),
+                "entry": _f(d.get("entry")),
+                "stop": _f(d.get("stop")),
+                "target": _f(d.get("take_profit")),
+            }
+        )
+    return out
+
+
+def watch(snapshot: dict, opens: list[dict]) -> dict | None:
+    """How far each coin's last 4h close is from the price that would open a trade.
+
+    Sorted nearest first; coins the bot already holds or cannot judge yet come last.
+    """
+    trend = snapshot.get("trend") if isinstance(snapshot.get("trend"), dict) else {}
+    rows = trend.get("watch")
+    if not isinstance(rows, list):
+        return None
+    params = trend.get("params") if isinstance(trend.get("params"), dict) else {}
+    held = {_coin(p["symbol"]) for p in opens}
+    coins = []
+    for w in rows:
+        close, long_at, short_at = _f(w.get("close")), _f(w.get("long_at")), _f(w.get("short_at"))
+        up = None if not close or long_at is None else (long_at / close - 1) * 100
+        down = None if not close or short_at is None else (1 - short_at / close) * 100
+        gaps = [(g, side) for g, side in ((up, "Long"), (down, "Short")) if g is not None]
+        gap, side = min(gaps) if gaps else (None, None)
+        coins.append(
+            {
+                "symbol": str(w.get("symbol") or ""),
+                "close": close,
+                "long_at": long_at,
+                "short_at": short_at,
+                "long_gap_pct": up,
+                "short_gap_pct": down,
+                "gap_pct": gap,
+                "side": side,
+                "ready": bool(w.get("ready")) and bool(w.get("tradable", True)) and gap is not None,
+                "held": _coin(str(w.get("symbol") or "")) in held,
+            }
+        )
+    coins.sort(
+        key=lambda c: (
+            not c["ready"],
+            c["held"],
+            c["gap_pct"] if c["gap_pct"] is not None else 1e9,
+            c["symbol"],
+        )
+    )
+    times = sorted(str(w.get("as_of")) for w in rows if w.get("as_of"))
+    return {
+        "as_of": times[-1] if times else None,
+        "volume_mult": _f(params.get("breakout_volume_mult")) or None,
+        "lookback": params.get("entry_lookback"),
+        "coins": coins,
+    }
+
+
+def _coin(symbol: str) -> str:
+    """Binance says BTCUSDT, Delta BTCUSD: the same coin."""
+    return symbol[:-1] if symbol.endswith("USDT") else symbol
 
 
 # ---------------------------------------------------------------------- balance
@@ -500,6 +648,8 @@ def bot_view(
         "limits": limits(snapshot),
         "components": components(snapshot),
         "orders": orders(snapshot),
+        "decisions": decisions(snapshot),
+        "watch": watch(snapshot, opens),
         "audit": _list(snapshot.get("audit")),
         "uptime_seconds": snapshot.get("uptime_seconds"),
         "generated_at": snapshot.get("generated_at"),
