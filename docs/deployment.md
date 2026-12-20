@@ -452,6 +452,56 @@ use **Halt trading** in the control room; open positions keep their exchange sto
 targets. `sudo docker compose stop bot-live` stops the bot itself, and its resting stops
 and targets stay on Delta.
 
+## Phone app
+
+One page that shows every bot: your real-money balance first, then each bot's balance,
+open positions with their stops and targets, closed trades, health, and Stop and
+Restart. Money is always shown in rupees with dollars beneath (Delta's fixed Rs 85 per
+dollar; `PHONE_USD_INR` changes it). It is a web app you add to your home screen, so it
+needs no App Store.
+
+| | |
+|---|---|
+| Service | `phone` (always on; no profile), image `signal-bot`, command `signal-bot-phone` |
+| Port | `127.0.0.1:8090`; on your tailnet with `tailscale serve` (below) |
+| Reads | each bot's `/api/status` on the Docker network, Alertmanager's firing alerts, public Delta India candles for the price charts |
+| Secrets | none: no `.env`. Stop and Restart send the operator token you type on the phone to the bot, which checks it |
+| Bots | `PHONE_BOTS` in `.env` overrides the list: entries of number, name, kind (live, paper or demo) and URL joined by a vertical bar, separated by `;` (see `docker-compose.yml`). A bot whose profile is off shows as *Not reachable* |
+
+**Start it** (it builds from the same image as the bots):
+
+```bash
+cd /opt/signal-bot
+sudo docker compose build bot && sudo docker compose up -d phone
+sudo tailscale serve --bg --https=8447 http://127.0.0.1:8090
+curl -s http://127.0.0.1:8090/healthz        # {"status": "alive"}
+```
+
+**On your phone:** install Tailscale and sign in to the same tailnet, then open
+`https://<server>.<tailnet>.ts.net:8447`. On an iPhone, tap Share, then *Add to Home
+Screen*; on Android, open the browser menu and tap *Install app*. It opens full screen
+with the Signal Bot icon.
+
+**Stopping a bot from the phone:** Control tab, tick the bots, give a reason, paste
+`OPERATOR_TOKEN` from the server's `.env`, tap Stop. Restart asks you to confirm and
+sends the bots' required `RESUME` confirmation for you. Ticking *Remember the token*
+keeps it in that phone's browser storage only; leave it unticked on a shared phone.
+Every attempt lands in the bot's operator audit trail, shown on the Health tab.
+
+What each screen shows and where it comes from:
+
+- **Balance and its chart:** the bot's account equity. Before the bot's own balance
+  history starts, the chart is drawn from the start balance plus each closed trade.
+  The live Delta bot records its balance every 5 minutes (`delta_equity.json` next to
+  its state); its very first reading is kept as the starting balance.
+- **Today:** the change since midnight IST.
+- **Where the balance comes from:** started with, closed trades after fees, open
+  trades, and *Funding and other*, which is whatever is left (funding payments and
+  rounding), so the lines always add up to the balance.
+- **Price charts** on a position come from Delta India's public candles; if they cannot
+  be fetched the rest of the screen still works.
+- **Alerts firing now** are the same alerts Telegram receives, read from Alertmanager.
+
 ## Access and permissions
 
 - **Nothing public.** Every port is bound to `127.0.0.1`. `tailscale serve` makes

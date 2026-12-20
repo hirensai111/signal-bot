@@ -538,3 +538,26 @@ async def test_a_position_with_only_a_stop_reports_no_take_profit():
     )
     [pos] = await adapter.positions()
     assert pos.has_stop_loss and not pos.has_take_profit and pos.take_profit_price is None
+
+
+async def test_equity_history_and_account_summary(tmp_path):
+    adapter = _adapter(
+        get_balance=AsyncMock(
+            return_value={"result": [{"asset_symbol": "USD", "balance": "1411.76"}]}
+        )
+    )
+    adapter.positions = AsyncMock(return_value=[])
+    adapter.load_equity_curve(tmp_path / "delta_equity.json")
+    assert adapter.account_summary() is None
+    await adapter.snapshot_equity()
+    adapter.client.get_balance = AsyncMock(
+        return_value={"result": [{"asset_symbol": "USD", "balance": "1450.00"}]}
+    )
+    await adapter.snapshot_equity()
+    summary = adapter.account_summary()
+    # the first snapshot ever taken is the starting balance, and it survives a restart
+    assert summary["initial"] == 1411.76 and summary["equity"] == 1450.0
+    assert summary["fees_paid"] is None and round(summary["return_pct"], 2) == 2.71
+    again = _adapter()
+    again.load_equity_curve(tmp_path / "delta_equity.json")
+    assert len(again.equity_curve) == 2 and again._initial == 1411.76

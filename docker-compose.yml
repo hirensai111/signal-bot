@@ -12,6 +12,7 @@
 #   Control room   127.0.0.1:8082   the optional third paper bot (profile "tp2", below)
 #   Control room   127.0.0.1:8083   the optional Binance demo bot (profile "bn", below)
 #   Control room   127.0.0.1:8084   the optional LIVE Delta bot, real money (profile "live", below)
+#   Phone app      127.0.0.1:8090   every bot on one page, for your phone (service "phone")
 #   Prometheus     127.0.0.1:9090   Alertmanager 127.0.0.1:9093   Loki 127.0.0.1:3100
 
 x-logging: &logging
@@ -217,6 +218,26 @@ services:
     ports: ["127.0.0.1:8084:8080"]
     restart: unless-stopped
     stop_grace_period: 30s
+    logging: *logging
+
+  # The phone app: every bot on one page you can add to your phone's home screen
+  # (docs/deployment.md, "Phone app").  It reads each bot's /api/status over this
+  # network and passes Stop/Restart on with the token typed on the phone.  It has no
+  # .env and holds no secret, so on its own it can only read.  Bots whose profile is
+  # off show as "Not reachable".  Reach it with: tailscale serve --https=8447.
+  phone:
+    image: signal-bot:${SIGNAL_BOT_COMMIT:-local}
+    pull_policy: never  # built by the "bot" service (docker compose build bot)
+    command: ["signal-bot-phone"]
+    environment:
+      PHONE_HOST: 0.0.0.0
+      PHONE_PORT: "8080"
+      PHONE_BOTS: ${PHONE_BOTS:-1|Live (Old H)|live|http://bot-live:8080; 2|Main|paper|http://bot:8080; 3|Third|paper|http://bot-tp2:8080; 4|Pause + H|paper|http://bot-tp:8080; 5|Binance demo|demo|http://bot-bn:8080}
+      PHONE_USD_INR: ${PHONE_USD_INR:-85}
+      PHONE_ALERTMANAGER_URL: http://alertmanager:9093
+      LOG_FORMAT: json
+    ports: ["127.0.0.1:8090:8080"]
+    restart: unless-stopped
     logging: *logging
 
   prometheus:

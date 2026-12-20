@@ -388,6 +388,11 @@ async def main() -> None:
                 adapter.load_equity_curve(
                     Path(settings.paper_state_path).with_name("binance_equity.json")
                 )
+            else:
+                # balance history for the control room and phone app (read-only calls)
+                adapter.load_equity_curve(
+                    Path(settings.paper_state_path).with_name("delta_equity.json")
+                )
             mode = EXEC_MODE.LIVE
         else:
             adapter = PaperBroker(
@@ -639,6 +644,8 @@ async def main() -> None:
             tasks.append(asyncio.create_task(adapter.run(), name="paper_broker"))
         elif isinstance(adapter, BinanceFuturesAdapter):
             tasks.append(asyncio.create_task(adapter.run_equity_snapshots(), name="binance_equity"))
+        elif isinstance(adapter, DeltaExchangeAdapter):
+            tasks.append(asyncio.create_task(adapter.run_equity_snapshots(), name="delta_equity"))
         if stream is not None:
             stream.start()
 

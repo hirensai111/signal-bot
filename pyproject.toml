@@ -34,13 +34,14 @@ dev = [
 [project.scripts]
 signal-bot = "signal_bot.main:cli"
 signal-bot-research = "signal_bot.research.cli:main"
+signal-bot-phone = "signal_bot.phone.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["signal_bot*"]
 
 [tool.setuptools.package-data]
-"signal_bot" = ["db/schema.sql", "observability/static/*", "research/strategies/*.toml", "research/*.json"]
+"signal_bot" = ["db/schema.sql", "observability/static/*", "phone/static/*", "research/strategies/*.toml", "research/*.json"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -1,0 +1,302 @@
+"""Run the phone app against five made-up bots, to look at it without a server.
+
+    python scripts/phone_demo.py            # then open http://127.0.0.1:8090/
+
+Everything shown is sample data (one live bot, three paper bots, one demo bot that has
+lost its price feed). Stop and Restart work against the fake bots with token "demo".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import random
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from aiohttp import web
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from signal_bot.phone.model import BotConfig  # noqa: E402
+from signal_bot.phone.server import PhoneServer  # noqa: E402
+
+FAKE_PORT, PHONE_PORT = 8091, 8090
+DEMO_TOKEN = "demo"
+COINS = [
+    "XRPUSD",
+    "DOGEUSD",
+    "BTCUSD",
+    "ADAUSD",
+    "LINKUSD",
+    "AVAXUSD",
+    "ETHUSD",
+    "BNBUSD",
+    "LTCUSD",
+]
+COMPONENTS = [
+    {
+        "name": "Market data stream",
+        "status": "healthy",
+        "detail": "newest 4h candle closed 61s ago",
+    },
+    {"name": "Exchange private stream", "status": "healthy", "detail": "connected"},
+    {"name": "Risk governor", "status": "healthy", "detail": "enforcing; gate open"},
+    {
+        "name": "Order reconciliation",
+        "status": "healthy",
+        "detail": "last run 21:30; 0 discrepancies",
+    },
+    {"name": "Event journal", "status": "healthy", "detail": "backlog 0; 0 buffered writes"},
+    {"name": "Candle storage", "status": "healthy", "detail": "persisting"},
+]
+LIMITS = {
+    "max_open_risk": 0.06,
+    "max_positions": 6,
+    "loss_pause_after": 5,
+    "loss_pause_hours": 48,
+    "drawdown_reduce": 0.2,
+    "drawdown_halt": 0.4,
+    "risk_per_trade": 0.01,
+}
+
+
+def _curve(start: float, end: float, days: int, seed: int, now: datetime) -> list[dict]:
+    rng = random.Random(seed)
+    n = days * 24
+    out = []
+    for i in range(n + 1):
+        level = start + (end - start) * i / n
+        wobble = math.sin(i / 17) * start * 0.004 + rng.gauss(0, start * 0.0012)
+        ts = (now - timedelta(hours=n - i)).isoformat()
+        out.append({"ts": ts, "equity": level + (wobble if i < n else 0)})
+    return out
+
+
+def _trades(seed: int, scale: float, now: datetime) -> list[dict]:
+    rng = random.Random(seed)
+    out = []
+    for i, coin in enumerate(COINS):
+        win = i % 2 == 0
+        r = 1.5 if win else -1.0
+        risk = scale * (0.9 + rng.random() * 0.3)
+        out.append(
+            {
+                "symbol": coin,
+                "side": "sell" if coin == "ADAUSD" else "buy",
+                "exit_reason": "take_profit" if win else "stop_loss",
+                "net_pnl": round(r * risk - 0.05 * scale, 2),
+                "fees": round(0.05 * scale, 2),
+                "realized_r": r,
+                "closed_at": (now - timedelta(hours=6 + i * 30)).isoformat(),
+            }
+        )
+    return out
+
+
+def _pos(coid, symbol, side, size, cv, entry, mark, stop, target) -> dict:
+    return {
+        "client_order_id": coid,
+        "symbol": symbol,
+        "side": side,
+        "size": str(size),
+        "contract_value": str(cv),
+        "entry": str(entry),
+        "mark": mark,
+        "initial_stop": str(stop),
+        "current_stop": str(stop),
+        "take_profit": str(target),
+        "stop_mode": "fixed",
+        "protective": "verified",
+    }
+
+
+def _unrealized(p: dict) -> float:
+    sign = 1 if p["side"] == "buy" else -1
+    units = float(p["size"]) * float(p["contract_value"])
+    return (p["mark"] - float(p["entry"])) * units * sign
+
+
+def _snapshot(kind, label, initial, equity, seed, positions, now, **extra) -> dict:
+    return {
+        "generated_at": now.isoformat(),
+        "overall": extra.get("overall", "healthy"),
+        "environment": {
+            "bot_label": label,
+            "venue": "binance" if kind == "demo" else "delta",
+            "strategy": "trend_portfolio_tp15_pause_h",
+        },
+        "components": extra.get("components", COMPONENTS),
+        "risk": {"kill_switch_active": False, "circuit_breakers": {}, "blocking_reason": None},
+        "account": {
+            "initial": initial,
+            "equity": equity,
+            "unrealized": sum(_unrealized(p) for p in positions),
+        },
+        "equity_curve": _curve(initial, equity, 12, seed, now),
+        "trades": _trades(seed, initial * 0.0105, now),
+        "protection": positions,
+        "orders": [
+            {
+                "client_order_id": p["client_order_id"],
+                "symbol": p["symbol"],
+                "side": p["side"],
+                "state": "filled",
+                "avg_price": p["entry"],
+                "reason": None,
+                "updated_at": (now - timedelta(hours=4)).isoformat(),
+            }
+            for p in positions
+        ],
+        "audit": extra.get("audit", []),
+        "portfolio": {
+            "open_risk_pct": 2.2,
+            "positions": len(positions),
+            "drawdown_pct": 0.4,
+            "loss_streak": 0,
+            "loss_pause_until": None,
+            "entries_allowed": True,
+            "peak_equity": equity,
+            "limits": LIMITS,
+        },
+        "uptime_seconds": 950_000,
+    }
+
+
+def build_bots(now: datetime) -> dict[int, dict]:
+    def sol(c):
+        return _pos(f"sol-{c}", "SOLUSD", "buy", 3, 1, 192.20, 195.68, 186.40, 200.90)
+
+    def eth(c):
+        return _pos(f"eth-{c}", "ETHUSD", "buy", 14, 0.01, 3514, 3483, 3412, 3667)
+
+    link = _pos("link-2", "LINKUSD", "buy", 40, 1, 22.46, 23.27, 21.84, 24.0)
+    btc = _pos("btc-5", "BTCUSDT", "buy", 0.01, 1, 97480, 97750, 96150, 99475)
+    audit = [
+        {
+            "at": "2026-12-20T15:50:00+00:00",
+            "action": "resume",
+            "reason": "server update",
+            "succeeded": True,
+        },
+        {
+            "at": "2026-12-20T15:35:00+00:00",
+            "action": "halt",
+            "reason": "server update",
+            "succeeded": True,
+        },
+    ]
+    feed_down = [
+        {"name": "Market data stream", "status": "degraded", "detail": "cannot connect: reset"},
+        {"name": "Risk governor", "status": "healthy", "detail": "enforcing; gate open"},
+    ]
+    return {
+        1: _snapshot("live", "LIVE Delta Old H", 1411.76, 1452.71, 1, [sol(1), eth(1)], now),
+        2: _snapshot("paper", "Main", 10000, 10250, 2, [sol(2), eth(2), link], now),
+        3: _snapshot(
+            "paper", "TP 1.5R + pause", 10000, 9920, 3, [dict(link, client_order_id="l3")], now
+        ),
+        4: _snapshot("paper", "Pause + H 1%", 5000, 5080, 4, [sol(4), eth(4)], now, audit=audit),
+        5: _snapshot(
+            "demo",
+            "Binance demo 1%",
+            5000,
+            4928.24,
+            5,
+            [btc],
+            now,
+            overall="degraded",
+            components=feed_down,
+        ),
+    }
+
+
+async def fake_bots(now: datetime) -> web.AppRunner:
+    bots = build_bots(now)
+
+    async def status(request):
+        snap = bots[int(request.match_info["n"])]
+        return web.json_response(snap, dumps=lambda o: json.dumps(o, default=str))
+
+    async def risk(request):
+        if request.headers.get("Authorization") != f"Bearer {DEMO_TOKEN}":
+            return web.json_response({"error": "unauthorised"}, status=401)
+        snap = bots[int(request.match_info["n"])]
+        body = await request.json()
+        halt = request.match_info["action"] == "halt"
+        at = datetime.now(timezone.utc).isoformat()
+        snap["risk"] = {
+            "kill_switch_active": halt,
+            "kill_switch_reason": body.get("reason") if halt else None,
+            "kill_switch_set_at": at if halt else None,
+            "circuit_breakers": {},
+        }
+        snap["overall"] = "halted" if halt else "healthy"
+        action = request.match_info["action"]
+        snap["audit"] = [
+            {"at": at, "action": action, "reason": body.get("reason"), "succeeded": True},
+            *snap["audit"],
+        ]
+        return web.json_response({"ok": True})
+
+    async def candles(request):
+        sym = request.query.get("symbol", "SOLUSD")
+        base = {"SOLUSD": 188.5, "ETHUSD": 3530, "LINKUSD": 22.1, "BTCUSD": 97000}.get(sym, 100)
+        rng = random.Random(sym)
+        end = int(now.timestamp()) // 14400 * 14400
+        rows, price = [], base
+        for i in range(60):
+            o = price
+            price = o * (1 + rng.gauss(0.0006, 0.006))
+            hi = max(o, price) * (1 + rng.random() * 0.003)
+            lo = min(o, price) * (1 - rng.random() * 0.003)
+            rows.append(
+                {"time": end - (59 - i) * 14400, "open": o, "high": hi, "low": lo, "close": price}
+            )
+        return web.json_response({"result": rows})
+
+    app = web.Application()
+    app.add_routes(
+        [
+            web.get("/bot/{n}/api/status", status),
+            web.post("/bot/{n}/api/risk/{action}", risk),
+            web.get("/v2/history/candles", candles),
+        ]
+    )
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", FAKE_PORT).start()
+    return runner
+
+
+async def main() -> None:
+    now = datetime.now(timezone.utc)
+    runner = await fake_bots(now)
+    base = f"http://127.0.0.1:{FAKE_PORT}/bot"
+    phone = PhoneServer(
+        [
+            BotConfig(1, "Live (Old H)", "live", f"{base}/1"),
+            BotConfig(2, "Main", "paper", f"{base}/2"),
+            BotConfig(3, "Third", "paper", f"{base}/3"),
+            BotConfig(4, "Pause + H", "paper", f"{base}/4"),
+            BotConfig(5, "Binance demo", "demo", f"{base}/5"),
+        ],
+        candles_url=f"http://127.0.0.1:{FAKE_PORT}",
+        port=PHONE_PORT,
+    )
+    await phone.start()
+    print(f"Phone app (sample data): http://127.0.0.1:{PHONE_PORT}/   operator token: {DEMO_TOKEN}")
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await phone.stop()
+        await runner.cleanup()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

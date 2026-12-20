@@ -6,6 +6,20 @@ The second paper bot's slot now forward-tests "idea H" risk sizing on the third 
 strategy at 1%, replacing the +1.5R bot.
 
 ### Added
+- **Phone app** (`signal_bot/phone`, compose service `phone`, `127.0.0.1:8090`): every
+  bot on one installable page for a phone over Tailscale. Home (real-money balance,
+  today, balance chart, every bot, open positions), Positions (entry, price now, stop,
+  target, P&L, R, protection), one position with a candle chart, History, one bot
+  (where the balance comes from, safety limits), Health (each bot's checks, firing
+  alerts, stops and restarts) and Control (Stop and Restart with the operator token).
+  Money is always rupees with dollars beneath, at `PHONE_USD_INR` (85). The service has
+  no `.env` and holds no secret; Stop and Restart pass the phone's token to the bot.
+  Logo: dark tile, two yellow candles (`scripts/build_phone_icons.py` draws the icons).
+  See docs/deployment.md, "Phone app".
+- **Balance history for the live Delta bot:** it now records its wallet balance plus
+  open P&L every 5 minutes (`delta_equity.json`, read-only calls) and reports an
+  account summary, so the control room and phone app show its balance. The first
+  reading is kept as the starting balance.
 - **Live bot on Delta Exchange India** (`bot-live`, compose profile `live`): Old H
   (`trend_portfolio_tp15_pause_h.toml`) with real orders on Delta India production, its own
   database (`signal_bot_live`), state volume, control room (8084), Grafana entry, backups

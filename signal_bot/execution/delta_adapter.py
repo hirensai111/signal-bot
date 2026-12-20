@@ -16,11 +16,14 @@ marked ``VERIFY`` need confirming with a real testnet fill before live use.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -150,6 +153,10 @@ class DeltaExchangeAdapter:
 
     def __init__(self, client: DeltaClient) -> None:
         self.client = client
+        self.equity_curve: list[dict] = []
+        self.equity_path: Path | None = None
+        self._initial: float | None = None
+        self._last_point: dict | None = None
 
     # ------------------------------------------------------------------
     def instrument(self, binance_symbol: str) -> InstrumentSpec:
@@ -516,6 +523,95 @@ class DeltaExchangeAdapter:
             (_dec(p.extra.get("unrealized_pnl")) for p in await self.positions()), Decimal("0")
         )
         return balance + unrealized
+
+    # ------------------------------------------------------------------
+    # equity history and account summary for the control room and phone app
+    # ------------------------------------------------------------------
+    def load_equity_curve(self, path: str | Path) -> None:
+        """Restore the equity history (and starting balance) saved by earlier runs."""
+        self.equity_path = Path(path)
+        try:
+            saved = json.loads(self.equity_path.read_text())
+            self.equity_curve = list(saved.get("curve") or [])
+            self._initial = saved.get("initial")
+        except FileNotFoundError:
+            pass
+        except Exception:
+            logger.exception("Delta equity history at %s not readable", self.equity_path)
+
+    def _save_equity_curve(self) -> None:
+        if self.equity_path is None:
+            return
+        tmp = self.equity_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"initial": self._initial, "curve": self.equity_curve[-20000:]}))
+        tmp.replace(self.equity_path)
+
+    async def snapshot_equity(self) -> dict:
+        """One equity point: wallet balance plus open positions' unrealised P&L.
+
+        Read-only (wallet and positions).  The first point ever taken is kept as the
+        starting balance, so it should be taken before the first trade.
+        """
+        resp = await self._call("balance", self.client.get_balance())
+        rows = _result(resp)
+        if isinstance(resp, dict) and "balances" in resp:
+            rows = resp["balances"]
+        cash = None
+        for row in rows or []:
+            asset = str(row.get("asset_symbol") or row.get("asset") or "").upper()
+            if asset in ("USD", "USDT"):
+                cash = _dec(row.get("balance"))
+                break
+        if cash is None:
+            raise ExchangeUnavailable("no USD/USDT balance row in wallet response")
+        unrealized = sum(
+            (_dec(p.extra.get("unrealized_pnl")) for p in await self.positions()), Decimal("0")
+        )
+        point = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "equity": float(cash + unrealized),
+            "cash": float(cash),
+            "unrealized": float(unrealized),
+        }
+        if self._initial is None:
+            self._initial = point["cash"]
+        self._last_point = point
+        self.equity_curve.append(point)
+        del self.equity_curve[:-20000]
+        self._save_equity_curve()
+        return point
+
+    async def run_equity_snapshots(self, interval: float = 300.0) -> None:
+        # Every 5 minutes: a snapshot reads the wallet and every product's position
+        # (about a dozen requests), so it stays well inside Delta's rate limits.
+        while True:
+            try:
+                await self.snapshot_equity()
+            except Exception:
+                logger.warning("Delta equity snapshot failed", exc_info=True)
+            await asyncio.sleep(interval)
+
+    def account_summary(self) -> dict | None:
+        """The paper broker's account summary fields, from the latest wallet snapshot.
+
+        Delta's wallet does not split realised P&L, fees and funding, so those are
+        None here; the trade results carry realised P&L and fees per trade.
+        """
+        p = self._last_point
+        if p is None:
+            return None
+        initial = self._initial or p["cash"]
+        return {
+            "initial": initial,
+            "equity": p["equity"],
+            "cash": p["cash"],
+            "unrealized": p["unrealized"],
+            "realized_pnl": None,
+            "fees_paid": None,
+            "funding": None,
+            "return_pct": (p["equity"] / initial - 1) * 100 if initial else 0.0,
+            "book_source_error": None,
+        }
 
     async def available_balance(self) -> Decimal:
         resp = await self._call("balance", self.client.get_balance())
