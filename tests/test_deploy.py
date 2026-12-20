@@ -322,3 +322,15 @@ def test_renamed_datasources_are_deleted_before_provisioning():
     assert not deleted & current, "a datasource that is still provisioned must not be deleted"
     uids = [d["uid"] for d in cfg["datasources"]]
     assert len(uids) == len(set(uids))
+
+
+def test_update_script_points_the_default_image_tag_at_the_deployed_build():
+    """Plain `docker compose up/run` uses signal-bot:local; it must not be an old build."""
+    script = (ROOT / "deploy/update.sh").read_text()
+    build = script.index("docker compose build bot")
+    tag = script.index('docker tag "signal-bot:$SIGNAL_BOT_COMMIT" signal-bot:local')
+    up = script.index("\ndocker compose up -d\n")
+    assert build < tag < up
+    compose = yaml.safe_load(COMPOSE.read_text())
+    for name in ("bot", "bot-tp", "bot-tp2", "bot-bn", "bot-live"):
+        assert compose["services"][name]["image"] == "signal-bot:${SIGNAL_BOT_COMMIT:-local}"

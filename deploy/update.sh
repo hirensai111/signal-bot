@@ -13,6 +13,10 @@ git -c advice.detachedHead=false checkout --quiet "$commit"
 export SIGNAL_BOT_COMMIT
 SIGNAL_BOT_COMMIT=$(git rev-parse HEAD)
 docker compose build bot
+# Plain compose commands run without SIGNAL_BOT_COMMIT and so use signal-bot:local.  Point
+# that tag at the image just built, or a later "docker compose up -d <bot>" or "run" would
+# quietly start an old build (it did, for the live bot, on 20 Dec 2026).
+docker tag "signal-bot:$SIGNAL_BOT_COMMIT" signal-bot:local
 docker compose run --rm --no-deps bot python -m signal_bot.ops.preflight --skip-db
 docker compose up -d
 for pair in tp:bot-tp tp2:bot-tp2 bn:bot-bn live:bot-live; do

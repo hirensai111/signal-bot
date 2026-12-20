@@ -120,3 +120,12 @@ def test_the_strategy_file_is_found_from_any_working_directory(
     )
     with pytest.raises(OSError):
         live_check._strategy()
+
+
+def test_the_check_names_the_running_build(live_settings, monkeypatch):
+    sha = "0abac11ce40b18f35173685647af0a33bd8d2120"
+    monkeypatch.setattr(live_check, "git_info", lambda: {"commit": sha, "dirty": False})
+    code = by_name(live_check.check_settings())["code"]
+    assert code.status == "PASS" and "0abac11ce40b" in code.detail
+    monkeypatch.setattr(live_check, "git_info", lambda: {"commit": "unknown", "dirty": False})
+    assert by_name(live_check.check_settings())["code"].status == "WARN"

@@ -34,6 +34,7 @@ from signal_bot.core.clock import SYSTEM_CLOCK
 from signal_bot.delta.client import DeltaClient, DeltaWebSocket, DeltaWebSocketAuthError
 from signal_bot.execution.delta_adapter import DeltaExchangeAdapter
 from signal_bot.ops.preflight import Check
+from signal_bot.provenance import git_info
 from signal_bot.risk.portfolio import PortfolioLimits, apply_operator_caps, governor_defaults
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -51,9 +52,22 @@ def _strategy() -> dict:
         return tomllib.load(fh)
 
 
+def check_code() -> Check:
+    """Which build is this?  A container started from an old image runs old rules."""
+    commit = str(git_info().get("commit") or "unknown")
+    known = commit not in ("", "unknown")
+    return Check(
+        "code",
+        "PASS" if known else "WARN",
+        f"commit {commit[:12]} (must be the commit you deployed)"
+        if known
+        else "commit unknown: this build was not made by deploy/update.sh",
+    )
+
+
 def check_settings(now=None) -> list[Check]:
     now = now or SYSTEM_CLOCK.now()
-    out = []
+    out = [check_code()]
     live = settings.exec_mode == "live" and settings.exec_venue == "delta"
     out.append(
         Check(
