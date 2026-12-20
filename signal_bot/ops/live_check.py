@@ -1,6 +1,8 @@
 """Live readiness check for a Delta Exchange India account.  Read-only: places no orders.
 
-    docker compose --profile live run --rm --no-deps bot-live python -m signal_bot.ops.live_check
+    docker compose exec bot-live python -m signal_bot.ops.live_check    # in the running bot
+    SIGNAL_BOT_COMMIT=$(git rev-parse HEAD) docker compose --profile live run --rm --no-deps \\
+        bot-live python -m signal_bot.ops.live_check                    # bot not running
     python -m signal_bot.ops.live_check            # with the same environment as the bot
 
 Run it with the live bot's own settings (keys, DELTA_MODE, strategy) before real money

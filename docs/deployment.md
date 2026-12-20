@@ -422,7 +422,17 @@ cd /opt/signal-bot && sudo bash deploy/update.sh <git sha>
 **5. Run the read-only readiness check** (places no orders). It must end with `READY`:
 
 ```bash
-cd /opt/signal-bot && sudo docker compose --profile live run --rm --no-deps bot-live python -m signal_bot.ops.live_check
+cd /opt/signal-bot && sudo docker compose exec bot-live python -m signal_bot.ops.live_check
+```
+
+That runs inside the live bot's own container, so it uses the deployed version and exactly
+the bot's settings. If the bot is not running (it exits at once when the key or the
+go-ahead is missing), start a one-off container on the deployed image instead; without
+`SIGNAL_BOT_COMMIT` compose would pick the old `signal-bot:local` image, which may predate
+the check ("No module named signal_bot.ops.live_check"):
+
+```bash
+cd /opt/signal-bot && sudo SIGNAL_BOT_COMMIT=$(git rev-parse HEAD) docker compose --profile live run --rm --no-deps bot-live python -m signal_bot.ops.live_check
 ```
 
 Read every line: `coins` 11/11, `wallet` the balance you expect, `limits` "as researched:
