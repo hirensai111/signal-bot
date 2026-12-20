@@ -19,11 +19,15 @@ docker compose build bot
 docker tag "signal-bot:$SIGNAL_BOT_COMMIT" signal-bot:local
 docker compose run --rm --no-deps bot python -m signal_bot.ops.preflight --skip-db
 docker compose up -d
+# Read both lists first: piping docker straight into "grep -q" lets grep close the pipe on
+# its first match, docker then exits non-zero, and under pipefail a bot that WAS updated
+# got the warning below (bot-live, 20 Dec 2026).
+existing=$(docker compose ps --all --services 2>/dev/null || true)
+enabled=$(docker compose config --services)
 for pair in tp:bot-tp tp2:bot-tp2 bn:bot-bn live:bot-live; do
   profile=${pair%%:*}; service=${pair#*:}
-  if docker compose ps --all --services 2>/dev/null | grep -qx "$service" \
-    && ! docker compose config --services | grep -qx "$service"; then
-    echo "WARNING: the paper bot $service exists but its profile '$profile' is not in" >&2
+  if grep -qx "$service" <<<"$existing" && ! grep -qx "$service" <<<"$enabled"; then
+    echo "WARNING: the bot $service exists but its profile '$profile' is not in" >&2
     echo "         COMPOSE_PROFILES in .env, so it was NOT updated. Add it and re-run." >&2
   fi
 done

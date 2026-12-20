@@ -334,3 +334,13 @@ def test_update_script_points_the_default_image_tag_at_the_deployed_build():
     compose = yaml.safe_load(COMPOSE.read_text())
     for name in ("bot", "bot-tp", "bot-tp2", "bot-bn", "bot-live"):
         assert compose["services"][name]["image"] == "signal-bot:${SIGNAL_BOT_COMMIT:-local}"
+
+
+def test_update_script_profile_warning_cannot_fire_for_an_updated_bot():
+    """`docker ... | grep -q` under pipefail fails when grep closes the pipe early."""
+    script = (ROOT / "deploy/update.sh").read_text()
+    assert "set -euo pipefail" in script
+    assert "| grep -q" not in script
+    assert "existing=$(docker compose ps --all --services" in script
+    assert "enabled=$(docker compose config --services)" in script
+    assert 'grep -qx "$service" <<<"$existing" && ! grep -qx "$service" <<<"$enabled"' in script
