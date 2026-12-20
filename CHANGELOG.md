@@ -30,6 +30,11 @@ strategy at 1%, replacing the +1.5R bot.
   position limits and listing dates from `signal_bot/research/binance_universe.json`
   (`scripts/build_binance_universe.py`, Binance USD-M exchangeInfo) instead of Delta India.
   Live and paper bots are unaffected: they read specs from their venue.
+- **Research configs back on Delta India specs, with GST** (20 Dec 2026): real money will
+  trade on Delta Exchange India, so every `trend_portfolio*.toml` takes contract sizes,
+  position limits and listing dates from `delta_universe.json` again and charges Delta's
+  fees plus 18% GST (`taker_fee = 0.00059`, `maker_fee = 0.000236`). Supersedes the entry
+  above; `binance_universe.json` is kept. Live and paper bots are unaffected.
 - **`bot-tp`** runs `trend_portfolio_tp15_pause_h.toml` with `PAPER_INITIAL_EQUITY=5000`
   and its own `RISK_PCT_PER_TRADE=1.5`; label `Pause + H 1%` in Telegram, alerts and
   Grafana. The main, third and Binance demo bots are unchanged. Deployed on 7 Dec 2026.

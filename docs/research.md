@@ -725,6 +725,43 @@ adapter sizes). Same candles and rules, Delta specs against Binance specs:
 * Binance's minimum order value (5-50 USDT) is recorded but not checked; at these account
   sizes no trade is near it.
 
+**Back to Delta India specs, with GST on fees (20 December 2026).** Real money will trade on
+Delta Exchange India (owner's decision: rupees in and out through the bank, rupee-settled
+futures, and the bot already supports Delta and its testnet). The portfolio configs take
+contract sizes, position limits and listing dates from `signal_bot/research/delta_universe.json`
+again, and fees are Delta's 0.05% taker and 0.02% maker plus 18% GST (`taker_fee = 0.00059`,
+`maker_fee = 0.000236`). All 11 coins were live on Delta India on 20 Dec with the contract
+sizes and fee rates in that file. `binance_universe.json` and its build script are kept.
+Same candles (Binance) and rules, each period its own run from the starting balance, all
+coins, Binance specs and fees against Delta specs with GST:
+
+| Bot, $10,000 (Pause + H $5,000) | Jan 2021 to Sep 2025 | Holdout Oct 2025 to Sep 2026 | Whole, to Nov 2026 |
+|---|---|---|---|
+| Main 0.5% | +42.9% to +33.5% (worst -17.5% to -18.9%) | +15.0% to +13.8% | +67.0% to +55.0% |
+| Main 1%, rules doubled | +70.5% to +100.2% | +28.2% to +28.7% | +125.9% to +161.7% |
+| Third 0.5% | +123.8% to +122.6% | +6.0% to +5.7% | +134.8% to +134.1% |
+| Pause + H, no skip | +637.5% to +599.3% | +40.7% to +39.8% | +873.1% to +813.4% |
+
+* **GST itself is small.** It adds about 18% to fees: $92 over Jan 2021 to Sep 2025 on the
+  main bot, $656 on Pause + H against a $30,000 gain.
+* **The +1.5R bots move smoothly.** Pause + H on Delta specs gives +630.7% with no GST,
+  +614.5% with half of it and +599.3% with all of it; the third bot barely moves.
+* **The main bot's figure is admission luck, again.** On Delta specs it gives +53.6% with no
+  GST (the pre-8 Dec figure, reproduced exactly), +53.2% with half the GST and +33.5% with
+  all of it, and at 1% the order reverses (+101.7%, +66.6%, +100.2%). A few dollars of
+  balance change which trades fit under its 2% correlated-risk cap. Read its return as a
+  range of roughly +35% to +55%, not a point.
+* **Listing dates are Delta's again.** With `respect_listing_dates = true` the development
+  run starts in Dec 2023 (BTC) and most coins join in Apr 2024, as before 8 Dec.
+* **Small accounts are not blocked.** Idea H on $1,200 at 1%, each year from 2023 to 2026 a
+  fresh run, made +34% to +48% a year with worst drops of 14% to 28%; 2 to 18 trades a year
+  were a single Delta contract.
+* Not modelled: Delta's own prices and thinner order books (candles are Binance's; tripling
+  the spread and doubling impact cost Pause + H about 4% more of its P&L), and the target
+  is still a resting order at the maker fee. Research scripts that load these configs
+  (`scripts/research_idea_h_*.py`) now run with GST fees, so reruns differ slightly from the
+  tables above them.
+
 **Stop and target in the same 4h candle (8 December 2026).** The simulator used to assume the
 stop came first whenever one 4h candle touched both. It now replays that candle on 1h candles,
 then 5m where cached (the original 11 coins to Sep 2026), narrowing to the first sub-candle

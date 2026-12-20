@@ -423,14 +423,28 @@ def test_a_halt_or_pause_still_refuses_weak_breakouts_for_that_reason():
         "trend_portfolio_tp15_pause_h",
     ],
 )
-def test_portfolio_configs_use_binance_contract_specs_for_every_coin(name):
+def test_portfolio_configs_use_delta_india_specs_and_fees_for_every_coin(name):
+    """Real money trades on Delta Exchange India (decided 20 Dec 2026)."""
     from signal_bot.research.portfolio import load_universe
 
     with open(f"signal_bot/research/strategies/{name}.toml", "rb") as fh:
         cfg = tomllib.load(fh)
-    assert cfg["universe"]["venue"] == "binance_usdm"
-    assert cfg["universe"]["contracts"].endswith("binance_universe.json")
+    assert cfg["universe"]["venue"] == "delta_india"
+    assert cfg["universe"]["contracts"].endswith("delta_universe.json")
     universe = load_universe(cfg["universe"]["contracts"])
     assert set(cfg["universe"]["symbols"]) <= set(universe)
     for s in cfg["universe"]["symbols"]:
+        assert universe[s].spec.contract_value > 0 and universe[s].listed_at is not None
+    # Delta's 0.05% taker and 0.02% maker fees carry 18% GST
+    assert cfg["costs"]["taker_fee"] == pytest.approx(0.0005 * 1.18)
+    assert cfg["costs"]["maker_fee"] == pytest.approx(0.0002 * 1.18)
+
+
+def test_binance_contract_specs_are_kept_for_every_coin():
+    from signal_bot.research.portfolio import load_universe
+
+    with open("signal_bot/research/strategies/trend_portfolio.toml", "rb") as fh:
+        symbols = tomllib.load(fh)["universe"]["symbols"]
+    universe = load_universe("signal_bot/research/binance_universe.json")
+    for s in symbols:
         assert universe[s].spec.contract_value > 0 and universe[s].listed_at is not None
