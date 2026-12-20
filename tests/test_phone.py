@@ -13,7 +13,9 @@ from aiohttp.test_utils import TestClient, TestServer
 from signal_bot.phone.model import (
     BotConfig,
     alert_rows,
+    bot_state,
     bot_view,
+    closed_trades,
     next_decision,
     parse_bots,
 )
@@ -174,6 +176,97 @@ def test_bot_state_in_plain_words(risk, overall, state):
     assert v["state"]["state"] == state
 
 
+def _paused(breakers: dict, **portfolio) -> dict:
+    pf = {
+        "drawdown_pct": 4.52,
+        "loss_streak": 7,
+        "loss_pause_until": "2026-12-22T13:26:00+00:00",
+        "limits": {"drawdown_halt": 0.2},
+        **portfolio,
+    }
+    risk = {"kill_switch_active": False, "circuit_breakers": breakers}
+    return bot_state(_snapshot(risk=risk, overall="halted", portfolio=pf))
+
+
+def test_a_loss_pause_says_how_many_losses_and_when_it_ends():
+    state = _paused({"portfolio_loss_pause": "7 losing trades in a row"})
+    assert state["state"] == "halted" and state["text"] == "Paused after 7 losses in a row"
+    assert state["reason"] == "It takes new trades again on 22 Dec, 18:56 IST."
+    assert state["until"] == "2026-12-22T13:26:00+00:00"
+    # a bot from before the pause had its own name reports it as a drawdown
+    assert _paused({"portfolio_drawdown": "drawdown 4.52% >= halt 20.0%"}) == {
+        **state,
+        "checks": ["portfolio_drawdown"],
+    }
+
+
+def test_a_real_drawdown_halt_and_other_safety_checks_read_plainly():
+    deep = _paused({"portfolio_drawdown": "x"}, drawdown_pct=21.3, loss_pause_until=None)
+    assert deep["text"] == "Paused by a safety check" and deep["until"] is None
+    assert deep["reason"] == (
+        "The balance is 21.3% below its highest point (limit 20%). No new trades until it recovers."
+    )
+    both = _paused({"portfolio_drawdown": "x", "portfolio_loss_pause": "y"}, drawdown_pct=21.3)
+    assert both["text"] == "Paused after 7 losses in a row"
+    assert both["reason"].startswith("It takes new trades again on 22 Dec, 18:56 IST. The balance")
+    other = _paused(
+        {
+            "orphan_position:SOLUSD": "",
+            "exchange_stream": "",
+            "unresolved_order:ab12": "",
+            "odd_one": "",
+        },
+        loss_pause_until=None,
+    )
+    assert other["reason"] == (
+        "It lost its live connection to the exchange. Odd one. "
+        "There is a SOLUSD position on the exchange that the bot did not open. "
+        "The result of one order is still unknown."
+    )
+
+
+def test_a_closed_trade_carries_its_plan_and_what_it_risked():
+    snap = _snapshot(
+        trades=[
+            {
+                "id": "abc",
+                "symbol": "DOGEUSD",
+                "side": "sell",
+                "entry": "0.05",
+                "exit": "0.052",
+                "exit_reason": "sl_hit",
+                "size": "250",
+                "contract_value": "100",
+                "net_pnl": -51.0,
+                "fees": 0.6,
+                "gross_pnl": -50.0,
+                "funding": -0.4,
+                "realized_r": -1.02,
+                "intended_entry": "0.0501",
+                "initial_stop": "0.052",
+                "final_stop": None,
+                "take_profit": "0.047",
+                "stop_mode": "fixed",
+                "opened_at": "2027-01-10T04:00:00+00:00",
+                "closed_at": "2027-01-11T10:30:00+00:00",
+            },
+            {"symbol": "XRPUSD", "side": "buy", "net_pnl": 5, "exit_reason": "tp_hit"},
+        ]
+    )
+    stopped, bare = closed_trades(snap)
+    assert stopped["id"] == "abc" and stopped["side"] == "Short"
+    assert stopped["why"] == "stop loss hit" and stopped["exit_kind"] == "stop"
+    assert stopped["units"] == 25000 and stopped["target"] == 0.047
+    assert stopped["risk"] == pytest.approx(50.0)  # 0.002 a unit on 25,000 units
+    assert stopped["pct"] == pytest.approx(-4.0)
+    assert stopped["held_seconds"] == 30 * 3600 + 1800
+    assert stopped["slippage"] == pytest.approx(-2.5)  # sold 0.0001 lower than planned
+    assert stopped["gross"] == -50.0 and stopped["funding"] == -0.4
+    # a bot that sends only the basics still lists the trade
+    assert bare["why"] == "target reached" and bare["exit_kind"] == "target"
+    assert bare["risk"] is None and bare["held_seconds"] is None and bare["units"] is None
+
+
 def test_unreachable_bot_and_a_bot_with_no_account():
     off = bot_view(LIVE, None, NOW, "ClientConnectorError")
     assert not off["online"] and off["state"]["state"] == "offline" and "balance" not in off
@@ -221,6 +314,35 @@ def test_alert_rows_keep_only_firing_alerts_newest_first():
         },
     ]
     assert [a["summary"] for a in alert_rows(raw)] == ["new", "old"]
+
+
+def test_alerts_name_the_bot_and_mark_the_heartbeat():
+    raw = [
+        {
+            "labels": {
+                "alertname": "BotRestarted",
+                "instance": "bot-live:8080",
+                "severity": "warning",
+            },
+            "annotations": {"summary": "restarted", "action": "Check the logs."},
+            "startsAt": "2027-01-12T00:00:00Z",
+        },
+        {
+            "labels": {"alertname": "Watchdog", "severity": "none"},
+            "annotations": {"summary": "Heartbeat"},
+            "startsAt": "2027-01-01T00:00:00Z",
+        },
+        {
+            "labels": {"alertname": "DiskFull", "instance": "node:9100", "severity": "critical"},
+            "annotations": {},
+            "startsAt": "2027-01-11T00:00:00Z",
+        },
+    ]
+    restarted, disk, heartbeat = alert_rows(raw, [LIVE])
+    assert restarted["bot"] == "Live (Old H)" and restarted["bot_n"] == 1
+    assert restarted["action"] == "Check the logs." and restarted["heartbeat"] is False
+    assert disk["bot"] == "node:9100" and disk["bot_n"] is None
+    assert heartbeat["heartbeat"] is True
 
 
 # ---------------------------------------------------------------------- server
@@ -314,6 +436,50 @@ async def test_app_files_are_served_with_a_strict_policy_and_nothing_else():
         assert (await client.get("/api/candles?symbol=BTCUSD&resolution=7m")).status == 400
     finally:
         await client.close()
+
+
+async def test_candles_for_a_past_window_are_asked_once_and_bounded():
+    asked: list[dict] = []
+
+    async def history(request: web.Request) -> web.Response:
+        asked.append(dict(request.query))
+        start = int(request.query["start"])
+        rows = [
+            {"time": start + 3600, "open": 2, "high": 3, "low": 1, "close": 2.5},
+            {"time": start, "open": 1, "high": 2, "low": 0.5, "close": 2},
+            {"time": start + 7200, "open": "bad"},
+        ]
+        return web.json_response({"success": True, "result": rows})
+
+    app = web.Application()
+    app.add_routes([web.get("/v2/history/candles", history)])
+    delta = TestServer(app)
+    await delta.start_server()
+    client = TestClient(TestServer(PhoneServer([LIVE], candles_url=_url(delta)).app))
+    await client.start_server()
+    try:
+        url = "/api/candles?symbol=DOGEUSDT&resolution=1h&start=1767225700&end=1767312000"
+        body = await (await client.get(url)).json()
+        assert body["symbol"] == "DOGEUSD"
+        assert body["candles"] == [
+            [1767225600, 1.0, 2.0, 0.5, 2.0],
+            [1767229200, 2.0, 3.0, 1.0, 2.5],
+        ]
+        assert asked[0]["start"] == "1767225600" and asked[0]["end"] == "1767312000"
+        await client.get(url)
+        assert len(asked) == 1  # a finished window is cached
+        for bad in (
+            "start=1767225600",  # no end
+            "start=abc&end=1767312000",
+            "start=1767312000&end=1767225600",  # backwards
+            "start=1000000000&end=1767312000",  # far more than 500 candles
+        ):
+            r = await client.get(f"/api/candles?symbol=DOGEUSD&resolution=1h&{bad}")
+            assert r.status == 400, bad
+        assert len(asked) == 1
+    finally:
+        await client.close()
+        await delta.close()
 
 
 def test_every_app_file_exists_and_money_goes_through_one_formatter():

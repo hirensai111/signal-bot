@@ -9,7 +9,7 @@ struct BalanceChart: View {
     var body: some View {
         if points.count < 2 {
             Text("No balance history yet")
-                .font(.system(size: 13))
+                .font(Typo.note)
                 .foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity, minHeight: 150)
         } else {
@@ -99,127 +99,238 @@ struct Sparkline: View {
     }
 }
 
-/// Price candles with the trade's entry, stop, target and the price now drawn across.
-struct CandleChart: View {
+/// Price candles with a trade drawn on them: its price levels across, the time it was
+/// open shaded, and dots where it got in and out. Open and closed trades share it.
+struct PriceChart: View {
+    struct Level {
+        let price: Double?
+        let color: Color
+        /// Written on the line at the left: "Target", "Entry", "Stop loss".
+        var label = ""
+        var below = false
+        var dash: [CGFloat] = [4, 3]
+    }
+
+    struct Mark {
+        let time: Double
+        let price: Double
+        let color: Color
+    }
+
     @EnvironmentObject private var store: Store
     let bars: [Candle]
-    let position: Position
+    /// Seconds one candle covers.
+    let step: Double
+    var levels: [Level] = []
+    var marks: [Mark] = []
+    /// When the trade was open (seconds since 1970).
+    var span: ClosedRange<Double>? = nil
+    let summary: String
 
     var body: some View {
         Canvas { ctx, size in draw(&ctx, size) }
-            .frame(height: 250)
-            .accessibilityLabel("\(position.coin) price candles. Entry \(Money.inr(position.entry, rate: store.rate)), stop \(Money.inr(position.stop, rate: store.rate)), target \(Money.inr(position.target, rate: store.rate)).")
+            .frame(height: 260)
+            .accessibilityLabel(summary)
     }
 
     private func draw(_ ctx: inout GraphicsContext, _ size: CGSize) {
-        let cs = Array(bars.suffix(40))
+        let cs = Array(bars.suffix(420))
         guard cs.count >= 2 else { return }
-        let tagW: CGFloat = 70
+        let tagW: CGFloat = 72
         let footer: CGFloat = 22
         let w = size.width - tagW - 2
         let h = size.height - footer
-        let levels = [position.entry, position.stop, position.target, position.mark].compactMap { $0 }
-        var lo = min(cs.map(\.low).min() ?? 0, levels.min() ?? .infinity)
-        var hi = max(cs.map(\.high).max() ?? 1, levels.max() ?? -.infinity)
-        let pad = (hi - lo) * 0.06
+        let shown = levels.filter { $0.price != nil }
+        let prices = shown.compactMap(\.price) + marks.map(\.price)
+        var lo = min(cs.map(\.low).min() ?? 0, prices.min() ?? .infinity)
+        var hi = max(cs.map(\.high).max() ?? 1, prices.max() ?? -.infinity)
+        let pad = max((hi - lo) * 0.07, abs(hi) * 1e-6)
         lo -= pad
         hi += pad
-        func y(_ v: Double) -> CGFloat { 8 + CGFloat((hi - v) / max(hi - lo, 1e-9)) * (h - 12) }
-        let step = w / CGFloat(cs.count)
-        let bodyW = max(3, step * 0.62)
+        let t0 = cs[0].time
+        let total = max(cs[cs.count - 1].time + step - t0, step)
+        func x(_ t: Double) -> CGFloat { CGFloat((t - t0) / total) * w }
+        func y(_ v: Double) -> CGFloat { 8 + CGFloat((hi - v) / max(hi - lo, 1e-12)) * (h - 14) }
+        let slot = w * CGFloat(step / total)
+        let bodyW = min(14, max(1.5, slot * 0.62))
 
-        for (i, c) in cs.enumerated() {
-            let cx = step * CGFloat(i) + step / 2
+        if let span {
+            let a = min(max(x(span.lowerBound), 0), w)
+            let b = min(max(x(span.upperBound), 0), w)
+            if b - a > 1 {
+                ctx.fill(Path(CGRect(x: a, y: 0, width: b - a, height: h)), with: .color(Theme.text.opacity(0.06)))
+                var edges = Path()
+                for edge in [a, b] {
+                    edges.move(to: CGPoint(x: edge, y: 0))
+                    edges.addLine(to: CGPoint(x: edge, y: h))
+                }
+                ctx.stroke(edges, with: .color(Theme.line), lineWidth: 1)
+            }
+        }
+
+        for c in cs {
+            let cx = x(c.time + step / 2)
             let color = c.close >= c.open ? Theme.up : Theme.down
             var wick = Path()
             wick.move(to: CGPoint(x: cx, y: y(c.high)))
             wick.addLine(to: CGPoint(x: cx, y: y(c.low)))
-            ctx.stroke(wick, with: .color(color), lineWidth: 1.2)
+            ctx.stroke(wick, with: .color(color), lineWidth: min(1.2, max(0.8, bodyW / 3)))
             let top = y(max(c.open, c.close))
             let bottom = y(min(c.open, c.close))
             let rect = CGRect(x: cx - bodyW / 2, y: top, width: bodyW, height: max(1.5, bottom - top))
-            ctx.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(color))
+            ctx.fill(Path(roundedRect: rect, cornerRadius: min(1, bodyW / 4)), with: .color(color))
         }
 
-        func level(_ v: Double?, _ color: Color, _ label: String, below: Bool, dash: [CGFloat] = [4, 3]) {
-            guard let v else { return }
+        for level in shown {
+            guard let v = level.price else { continue }
             var line = Path()
             line.move(to: CGPoint(x: 0, y: y(v)))
             line.addLine(to: CGPoint(x: w, y: y(v)))
-            ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.2, dash: dash))
-            let tag = CGRect(x: w + 2, y: y(v) - 9, width: tagW, height: 18)
-            ctx.fill(Path(roundedRect: tag, cornerRadius: 3), with: .color(color))
-            ctx.draw(Text(Money.inr(v, rate: store.rate)).font(.system(size: 11, weight: .bold)).foregroundColor(Theme.bg),
-                     at: CGPoint(x: tag.maxX - 4, y: tag.midY), anchor: .trailing)
-            if !label.isEmpty {
-                let ty = below ? y(v) + 10 : y(v) - 10
-                ctx.draw(Text("\(label) · \(Money.usd(v, price: true))").font(.system(size: 11, weight: .semibold)).foregroundColor(color),
-                         at: CGPoint(x: 4, y: ty), anchor: .leading)
+            ctx.stroke(line, with: .color(level.color), style: StrokeStyle(lineWidth: 1.2, dash: level.dash))
+            if !level.label.isEmpty {
+                let ty = level.below ? y(v) + 10 : y(v) - 10
+                ctx.draw(Text("\(level.label) · \(Money.usd(v, price: true))")
+                    .font(.system(size: 11, weight: .semibold)).foregroundColor(level.color),
+                    at: CGPoint(x: 4, y: min(max(ty, 8), h - 6)), anchor: .leading)
             }
         }
-        let long = position.isLong
-        level(position.target, Theme.up, "Target", below: !long)
-        level(position.entry, Theme.muted, "Entry", below: false)
-        level(position.stop, Theme.down, "Stop loss", below: long)
-        level(position.mark, Theme.text, "", below: false, dash: [1, 3])
 
-        for (k, i) in [0, cs.count / 2, cs.count - 1].enumerated() {
-            let date = Date(timeIntervalSince1970: cs[i].time)
+        if marks.count >= 2 {
+            var path = Path()
+            for (i, m) in marks.enumerated() {
+                let pt = CGPoint(x: min(max(x(m.time), 0), w), y: y(m.price))
+                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+            }
+            ctx.stroke(path, with: .color(Theme.text.opacity(0.75)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+        }
+        for m in marks {
+            let pt = CGPoint(x: min(max(x(m.time), 0), w), y: y(m.price))
+            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 6, y: pt.y - 6, width: 12, height: 12)), with: .color(Theme.bg))
+            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 4, y: pt.y - 4, width: 8, height: 8)), with: .color(m.color))
+        }
+
+        // price tags on the right, nudged apart where two levels sit close together
+        var tags = shown.compactMap { level in level.price.map { (y: y($0), price: $0, color: level.color) } }
+        tags.sort { $0.y < $1.y }
+        for i in tags.indices.dropFirst() where tags[i].y - tags[i - 1].y < 19 {
+            tags[i].y = tags[i - 1].y + 19
+        }
+        if let last = tags.last, last.y > h - 9 {
+            let shift = last.y - (h - 9)
+            for i in tags.indices { tags[i].y = max(9, tags[i].y - shift) }
+        }
+        for tag in tags {
+            let box = CGRect(x: w + 2, y: tag.y - 9, width: tagW, height: 18)
+            ctx.fill(Path(roundedRect: box, cornerRadius: 4), with: .color(tag.color))
+            ctx.draw(Text(Money.inr(tag.price, rate: store.rate)).font(.system(size: 11, weight: .bold)).foregroundColor(Theme.bg),
+                     at: CGPoint(x: box.maxX - 4, y: box.midY), anchor: .trailing)
+        }
+
+        let withTime = total < 4 * 86400
+        for (k, f) in [0.0, 0.5, 1.0].enumerated() {
+            let date = Date(timeIntervalSince1970: t0 + total * f)
             let anchor: UnitPoint = k == 0 ? .leading : (k == 2 ? .trailing : .center)
-            ctx.draw(Text(Clock.when(date, time: false)).font(.system(size: 11)).foregroundColor(Theme.muted),
-                     at: CGPoint(x: step * CGFloat(i) + step / 2, y: h + 13), anchor: anchor)
+            ctx.draw(Text(Clock.when(date, time: withTime)).font(.system(size: 11)).foregroundColor(Theme.muted),
+                     at: CGPoint(x: CGFloat(f) * w, y: h + 13), anchor: anchor)
         }
     }
 }
 
-/// Where the price sits between the stop and the target.
-struct RangeBar: View {
+/// A trade on one line: its stop at the left, its entry, its target at the right, and
+/// dots for where the price is now or how far it went each way.
+struct TradeBar: View {
+    struct Mark: Identifiable {
+        enum Kind { case now, exit, best, worst, stop }
+        let kind: Kind
+        let price: Double
+        let label: String
+        var id: Kind { kind }
+    }
+
     @EnvironmentObject private var store: Store
-    let position: Position
+    let isLong: Bool
+    let entry: Double
+    /// The first stop: the losing end of the line.
+    let stop: Double
+    let target: Double?
+    var marks: [Mark] = []
+    var legend = false
+
+    private var sign: Double { isLong ? 1 : -1 }
+    private func gain(_ price: Double) -> Double { (price - entry) * sign }
+
+    /// The winning end: the target, or with no target far enough to hold every dot.
+    private var far: Double {
+        if let target { return target }
+        let risk = abs(entry - stop)
+        let reach = max(2 * risk, (marks.map { gain($0.price) }.max() ?? 0) * 1.15)
+        return entry + sign * reach
+    }
+
+    private func place(_ price: Double) -> CGFloat {
+        let from = gain(stop)
+        let to = gain(far)
+        return CGFloat(min(1, max(0, (gain(price) - from) / max(to - from, 1e-12))))
+    }
 
     var body: some View {
-        if let entry = position.entry, let stop = position.stop, let target = position.target {
-            let e = place(entry, stop, target)
-            let n = place(position.mark ?? entry, stop, target)
-            VStack(spacing: 8) {
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Theme.upDim).frame(height: 6)
-                        Capsule().fill(Theme.downDim).frame(width: g.size.width * e, height: 6)
-                        Rectangle().fill(Theme.muted).frame(width: 2, height: 14).offset(x: g.size.width * e - 1)
-                        Circle()
-                            .fill(Theme.text)
-                            .frame(width: 14, height: 14)
-                            .overlay(Circle().stroke(Theme.bg, lineWidth: 3))
-                            .offset(x: g.size.width * n - 7)
+        VStack(spacing: 8) {
+            GeometryReader { g in
+                let width = g.size.width
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.upDim).frame(height: 6)
+                    Capsule().fill(Theme.downDim).frame(width: width * place(entry), height: 6)
+                    Rectangle().fill(Theme.muted).frame(width: 2, height: 16).offset(x: width * place(entry) - 1)
+                    ForEach(marks) { mark in
+                        dot(mark.kind).offset(x: width * place(mark.price) - 8)
                     }
-                    .frame(height: 14)
                 }
-                .frame(height: 14)
-                HStack(alignment: .top) {
-                    label("Stop", stop, Theme.down, .leading)
-                    Spacer()
-                    label("Entry", entry, Theme.muted, .center)
-                    Spacer()
-                    label("Target", target, Theme.up, .trailing)
+                .frame(height: 16)
+            }
+            .frame(height: 16)
+            HStack(alignment: .top) {
+                end("Stop", stop, Theme.down, .leading)
+                Spacer()
+                end("Entry", entry, Theme.muted, .center)
+                Spacer()
+                if let target {
+                    end("Target", target, Theme.up, .trailing)
+                } else {
+                    end(Money.r(gain(far) / max(abs(entry - stop), 1e-12)), far, Theme.up, .trailing)
                 }
             }
-            .padding(.top, 14)
-            .accessibilityElement(children: .combine)
+            if legend, !marks.isEmpty {
+                HStack(spacing: 14) {
+                    ForEach(marks) { mark in
+                        HStack(spacing: 5) {
+                            dot(mark.kind).scaleEffect(0.75)
+                            Text(mark.label).font(Typo.small).foregroundStyle(Theme.muted)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func dot(_ kind: Mark.Kind) -> some View {
+        switch kind {
+        case .now, .exit:
+            Circle().fill(Theme.text).frame(width: 16, height: 16).overlay(Circle().stroke(Theme.bg, lineWidth: 3))
+        case .best:
+            Circle().fill(Theme.bg).frame(width: 16, height: 16).overlay(Circle().inset(by: 2).stroke(Theme.up, lineWidth: 2.5))
+        case .worst:
+            Circle().fill(Theme.bg).frame(width: 16, height: 16).overlay(Circle().inset(by: 2).stroke(Theme.down, lineWidth: 2.5))
+        case .stop:
+            RoundedRectangle(cornerRadius: 2).fill(Theme.down).frame(width: 4, height: 16).frame(width: 16)
         }
     }
 
-    private func place(_ v: Double, _ stop: Double, _ target: Double) -> CGFloat {
-        let lo = min(stop, target)
-        let hi = max(stop, target)
-        let f = CGFloat(min(1, max(0, (v - lo) / max(hi - lo, 1e-9))))
-        return position.isLong ? f : 1 - f
-    }
-
-    private func label(_ word: String, _ v: Double, _ color: Color, _ align: HorizontalAlignment) -> some View {
+    private func end(_ word: String, _ v: Double, _ color: Color, _ align: HorizontalAlignment) -> some View {
         VStack(alignment: align, spacing: 1) {
-            Text("\(word) \(Money.inr(v, rate: store.rate))").font(.system(size: 12, weight: .semibold)).foregroundStyle(color)
-            Text(Money.usd(v, price: true)).font(.system(size: 11)).foregroundStyle(Theme.muted)
+            Text("\(word) \(Money.inr(v, rate: store.rate))").font(Typo.smallStrong).foregroundStyle(color)
+            Text(Money.usd(v, price: true)).font(Typo.small).foregroundStyle(Theme.muted)
         }
         .monospacedDigit()
         .lineLimit(1)

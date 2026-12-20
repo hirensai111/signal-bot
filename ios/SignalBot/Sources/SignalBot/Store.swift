@@ -15,7 +15,11 @@ final class Store: ObservableObject {
     @Published var tab: Tab = .home
     @Published var showSettings = false
     @Published var controlPicks: Set<Int> = []
+    /// Which bot the History tab shows (nil: every bot). Set from a bot's "See all".
+    @Published var historyBot: Int?
+    @Published var historyPicked = false
     @Published private(set) var candles: [String: CandleState] = [:]
+    private var candleTimes: [String: Date] = [:]
     @Published var address: String {
         didSet { UserDefaults.standard.set(address, forKey: "serverAddress") }
     }
@@ -93,6 +97,7 @@ final class Store: ObservableObject {
         lastError = nil
         serverAnswered = false
         candles = [:]
+        candleTimes = [:]
         startPolling()
     }
 
@@ -104,23 +109,63 @@ final class Store: ObservableObject {
         case failed
     }
 
+    private func candleKey(_ symbol: String, _ resolution: String, _ window: CandleWindow?) -> String {
+        "\(symbol)|\(resolution)|\(window?.start ?? 0)|\(window?.end ?? 0)"
+    }
+
+    /// The latest candles of a coin.
     func candles(for symbol: String, resolution: String) -> CandleState? {
-        candles["\(symbol)|\(resolution)"]
+        candles[candleKey(symbol, resolution, nil)]
+    }
+
+    /// The candles of a past stretch of time (a closed trade).
+    func candles(for symbol: String, window: CandleWindow) -> CandleState? {
+        candles[candleKey(symbol, window.resolution, window)]
     }
 
     func loadCandles(symbol: String, resolution: String) async {
-        let key = "\(symbol)|\(resolution)"
-        if case .loaded = candles[key] { return }
-        candles[key] = .loading
-        let query = [URLQueryItem(name: "symbol", value: symbol), URLQueryItem(name: "resolution", value: resolution)]
-        guard let url = endpoint("/api/candles", query: query) else { candles[key] = .failed; return }
+        await loadCandles(symbol: symbol, resolution: resolution, window: nil)
+    }
+
+    func loadCandles(symbol: String, window: CandleWindow) async {
+        await loadCandles(symbol: symbol, resolution: window.resolution, window: window)
+    }
+
+    private func loadCandles(symbol: String, resolution: String, window: CandleWindow?) async {
+        let key = candleKey(symbol, resolution, window)
+        if case .loaded = candles[key] {
+            // a past window never changes; the latest candles are fetched again after a minute
+            if window != nil { return }
+            if let at = candleTimes[key], Date().timeIntervalSince(at) < 60 { return }
+        } else {
+            candles[key] = .loading
+        }
+        var query = [URLQueryItem(name: "symbol", value: symbol), URLQueryItem(name: "resolution", value: resolution)]
+        if let window {
+            query.append(URLQueryItem(name: "start", value: String(window.start)))
+            query.append(URLQueryItem(name: "end", value: String(window.end)))
+        }
+        let had = candles[key]
+        func fail() { if case .loaded = had { return } else { candles[key] = .failed } }
+        guard let url = endpoint("/api/candles", query: query) else { fail(); return }
         do {
             let (data, response) = try await session.data(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { candles[key] = .failed; return }
-            let bars = try Decoding.candles(data).bars
-            candles[key] = bars.count >= 2 ? .loaded(bars) : .failed
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { fail(); return }
+            var bars = try Decoding.candles(data).bars
+            if let window {
+                // a server from before past windows existed answers with the latest candles
+                // instead: those are not this trade's, so they are not drawn
+                let step = window.step
+                bars = bars.filter { $0.time >= Double(window.start) - step && $0.time <= Double(window.end) + step }
+            }
+            if bars.count >= 2 {
+                candles[key] = .loaded(bars)
+                candleTimes[key] = Date()
+            } else {
+                fail()
+            }
         } catch {
-            candles[key] = .failed
+            fail()
         }
     }
 

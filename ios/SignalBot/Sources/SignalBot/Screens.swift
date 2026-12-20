@@ -3,32 +3,31 @@ import SwiftUI
 
 // MARK: - Pieces shared by screens
 
+/// The top of Home and of a bot's page: balance, today, since the start.
 struct BalanceHead<Extra: View>: View {
     @EnvironmentObject private var store: Store
     let bot: Bot
-    var size: CGFloat = 38
     let tagline: String
     let extra: Extra
 
-    init(bot: Bot, size: CGFloat = 38, tagline: String, @ViewBuilder extra: () -> Extra) {
+    init(bot: Bot, tagline: String, @ViewBuilder extra: () -> Extra) {
         self.bot = bot
-        self.size = size
         self.tagline = tagline
         self.extra = extra()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(Money.inr(bot.balance, rate: store.rate))
-                    .font(.system(size: size, weight: .bold))
+                    .font(Typo.hero)
                     .monospacedDigit()
                     .minimumScaleFactor(0.6)
                     .lineLimit(1)
                 KindTag(kind: bot.kind)
             }
-            (Text(Money.usd(bot.balance)).font(.system(size: 15, weight: .medium))
-                + Text(" · \(tagline)").font(.system(size: 13)))
+            (Text(Money.usd(bot.balance)).font(.system(.subheadline, weight: .medium))
+                + Text(" · \(tagline)").font(Typo.note))
                 .foregroundStyle(Theme.muted)
                 .monospacedDigit()
             VStack(alignment: .leading, spacing: 6) {
@@ -39,8 +38,7 @@ struct BalanceHead<Extra: View>: View {
             .padding(.top, 8)
         }
         .foregroundStyle(Theme.text)
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
+        .placed(.first)
     }
 
     @ViewBuilder private func change(_ pct: Double?, _ usd: Double?, _ word: String) -> some View {
@@ -51,20 +49,24 @@ struct BalanceHead<Extra: View>: View {
                 Text(Money.usd(usd, sign: true)).foregroundStyle(Theme.muted)
                 Text(word).foregroundStyle(Theme.muted)
             }
-            .font(.system(size: 13))
+            .font(Typo.note)
             .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
         }
     }
 }
 
 extension BalanceHead where Extra == EmptyView {
-    init(bot: Bot, size: CGFloat = 38, tagline: String) {
-        self.init(bot: bot, size: size, tagline: tagline) { EmptyView() }
+    init(bot: Bot, tagline: String) {
+        self.init(bot: bot, tagline: tagline) { EmptyView() }
     }
 }
 
+/// Says so when a bot is not simply running. Nothing at all when it is.
 struct StateBanner: View {
     let bot: Bot
+    var gap: Gap = .group
 
     var body: some View {
         let st = bot.state
@@ -73,14 +75,20 @@ struct StateBanner: View {
             Banner(title: "Waiting to start",
                    message: "Signed in and checking the account. It takes no trade before \(Clock.when(st?.since)) IST, then starts on its own.",
                    tone: .info)
+                .placed(gap)
         case "stopped":
-            Banner(title: "Stopped since \(Clock.when(st?.since))",
+            Banner(title: "Stopped since \(Clock.when(st?.since)) IST",
                    message: "\(st?.reason.map { "\($0). " } ?? "")No new trades until it is restarted. Open trades keep their stops on the exchange.")
+                .placed(gap)
         case "offline":
             Banner(title: "\(bot.title) is not reachable",
-                   message: "The server gets no answer from this bot (\(bot.error ?? "no answer")). Any open trade keeps its stop on the exchange.")
+                   message: "The server gets no answer from this bot (\(bot.error ?? "no answer")). Any open trade keeps its stop on the exchange.",
+                   tone: .bad)
+                .placed(gap)
         case "halted", "failed", "degraded":
-            Banner(title: bot.stateText, message: st?.reason ?? "See Health for details.")
+            Banner(title: bot.stateText,
+                   message: "\(st?.sentence ?? "See Health for details.") Open trades keep their stops on the exchange.")
+                .placed(gap)
         default:
             EmptyView()
         }
@@ -99,8 +107,7 @@ struct ChartBlock: View {
             }
             .pickerStyle(.segmented)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
+        .placed()
     }
 }
 
@@ -111,80 +118,105 @@ struct BotRow: View {
         HStack(spacing: 10) {
             BotBadge(n: bot.n, live: bot.isLive)
             VStack(alignment: .leading, spacing: 5) {
-                Text(bot.title).font(.system(size: 15, weight: .bold)).lineLimit(1)
+                Text(bot.title).font(Typo.title).lineLimit(1)
                 HStack(spacing: 6) {
                     KindTag(kind: bot.kind)
                     if bot.health == .ok, bot.stateName != "waiting", let pct = bot.todayPct, let today = bot.today {
                         ChangePill(text: Money.pct(pct), up: today >= 0)
                     } else {
-                        StatusLabel(text: bot.stateText, health: bot.health)
+                        StatusLabel(text: bot.stateShort, health: bot.health)
                     }
                 }
             }
             Spacer(minLength: 4)
             if bot.isOnline {
                 Sparkline(points: bot.points).frame(width: 40, height: 26)
-                MoneyText(usd: bot.balance, size: 15, weight: .bold, align: .trailing).frame(width: 92, alignment: .trailing)
+                MoneyText(usd: bot.balance, size: .row, align: .trailing).frame(width: 96, alignment: .trailing)
             }
-            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
+            Chevron()
         }
-        .foregroundStyle(Theme.text)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(minHeight: 64)
-        .contentShape(Rectangle())
+        .row()
     }
 }
 
+/// One open trade in a list: who holds it on the left, its open P&L on the right.
 struct PositionRow: View {
     let position: Position
     var bots: [Int] = []
     var liveN: Int? = nil
-    let detail: Text
+    let note: String
 
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(position.coin).font(.system(size: 15, weight: .bold))
+                    Text(Insights.coinKey(position.symbol)).font(Typo.title)
                     SideTag(isLong: position.isLong)
                     ForEach(bots, id: \.self) { BotBadge(n: $0, live: $0 == liveN, small: true) }
                 }
-                detail.font(.system(size: 12)).foregroundStyle(Theme.muted).monospacedDigit().lineLimit(1)
+                Text(note).font(Typo.small).foregroundStyle(Theme.muted).monospacedDigit().lineLimit(1)
             }
-            Spacer()
-            Text(Money.r(position.r)).font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.tone(position.r))
+            Spacer(minLength: 8)
+            MoneyText(usd: position.pnl, size: .row, signed: true, align: .trailing,
+                      extra: position.r.map { Money.r($0) }, extraColor: Theme.tone(position.r))
+            Chevron()
         }
-        .foregroundStyle(Theme.text)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(minHeight: 56)
-        .contentShape(Rectangle())
+        .row()
     }
 }
 
+/// One closed trade in a list. Opens the trade's own page.
 struct TradeRow: View {
-    let trade: Trade
+    @EnvironmentObject private var store: Store
+    let ref: TradeRef
+    var showBot = true
 
     var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(trade.coin).font(.system(size: 15, weight: .bold))
-                    SideTag(isLong: trade.isLong)
-                    Text(Money.r(trade.r)).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.tone(trade.r))
+        let t = ref.trade
+        NavigationLink(value: Route.trade(bot: ref.bot, id: t.id)) {
+            HStack(spacing: 10) {
+                if showBot { BotBadge(n: ref.bot, live: ref.bot == store.overview?.live?.n, small: true) }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(Insights.coinKey(t.symbol)).font(Typo.title)
+                        SideTag(isLong: t.isLong)
+                    }
+                    Text("\(Clock.when(t.closedAt)) · \(t.why ?? "closed")")
+                        .font(Typo.small).foregroundStyle(Theme.muted).monospacedDigit().lineLimit(1)
                 }
-                Text("\(Clock.when(trade.closedAt)) · \(trade.why ?? "closed")")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: 8)
+                MoneyText(usd: t.money, size: .row, signed: true, align: .trailing,
+                          extra: t.r.map { Money.r($0) }, extraColor: Theme.tone(t.r))
+                Chevron()
             }
-            Spacer()
-            MoneyText(usd: trade.money, size: 15, weight: .bold, signed: true, align: .trailing)
+            .row()
         }
-        .foregroundStyle(Theme.text)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(minHeight: 58)
+        .buttonStyle(.plain)
+    }
+}
+
+/// The stop-to-target line of an open trade, with where the price is now.
+struct PositionBar: View {
+    let position: Position
+    var story: TradeStory? = nil
+    var legend = false
+
+    var body: some View {
+        if let entry = position.entry, let stop = position.initialStop ?? position.stop {
+            TradeBar(isLong: position.isLong, entry: entry, stop: stop, target: position.target,
+                     marks: marks(entry: entry, first: stop), legend: legend)
+        }
+    }
+
+    private func marks(entry: Double, first: Double) -> [TradeBar.Mark] {
+        var out: [TradeBar.Mark] = []
+        if let now = position.stop, abs(now - first) > abs(first) * 1e-9 {
+            out.append(.init(kind: .stop, price: now, label: "Stop now"))
+        }
+        if let worst = story?.worst { out.append(.init(kind: .worst, price: worst.price, label: "Worst so far")) }
+        if let best = story?.best { out.append(.init(kind: .best, price: best.price, label: "Best so far")) }
+        out.append(.init(kind: .now, price: position.mark ?? entry, label: "Now"))
+        return out
     }
 }
 
@@ -197,29 +229,25 @@ struct PositionCard: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Text(position.coin).font(.system(size: 16, weight: .bold))
+                        Text(Insights.coinKey(position.symbol)).font(Typo.title)
                         SideTag(isLong: position.isLong)
                     }
                     HStack(spacing: 6) {
                         BotBadge(n: bot.n, live: bot.isLive, small: true)
-                        Text("\(bot.title) · \(units(position.units))").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                        Text("\(bot.title) · \(units(position.units))").font(Typo.small).foregroundStyle(Theme.muted).lineLimit(1)
                     }
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    MoneyText(usd: position.pnl, size: 18, weight: .bold, signed: true, align: .trailing)
-                    Text("\(Money.r(position.r)) · \(Money.pct(position.pct))")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.tone(position.r))
-                }
+                Spacer(minLength: 8)
+                MoneyText(usd: position.pnl, size: .figure2, signed: true, align: .trailing,
+                          extra: "\(Money.r(position.r)) · \(Money.pct(position.pct))", extraColor: Theme.tone(position.r))
             }
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
                 KeyValue("Entry price") { MoneyText(usd: position.entry, price: true) }
                 KeyValue("Price now") { MoneyText(usd: position.mark, price: true) }
                 KeyValue("Position value") { MoneyText(usd: position.value) }
             }
             .padding(.top, 14)
-            RangeBar(position: position)
+            PositionBar(position: position).padding(.top, 14)
             Hairline().padding(.top, 12)
             HStack {
                 if position.isProtected {
@@ -228,22 +256,13 @@ struct PositionCard: View {
                     StatusLabel(text: "Protection: \(position.protective ?? "unknown")", health: .warn)
                 }
                 Spacer()
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
+                Chevron()
             }
-            .padding(.top, 10)
+            .padding(.top, 12)
         }
         .foregroundStyle(Theme.text)
         .card()
     }
-}
-
-func units(_ u: Double?) -> String {
-    guard let u else { return "" }
-    if u >= 100 { return String(format: "%.0f units", u) }
-    var text = String(format: "%.4f", u)
-    while text.contains("."), text.hasSuffix("0") { text.removeLast() }
-    if text.hasSuffix(".") { text.removeLast() }
-    return text + " units"
 }
 
 // MARK: - Home
@@ -262,32 +281,21 @@ struct HomeScreen: View {
                         ChartBlock(points: live.points, range: $range)
                         liveStats(live)
                     } else {
-                        StateBanner(bot: live)
+                        StateBanner(bot: live, gap: .first)
                     }
                 }
-                Block("Bots", trailing: { Text("Today · balance").font(.system(size: 12)).foregroundStyle(Theme.muted) }) {
-                    VStack(spacing: 0) {
-                        ForEach(Array(o.allBots.enumerated()), id: \.element.id) { i, b in
-                            if i > 0 { Hairline() }
-                            NavigationLink(value: Route.bot(b.n)) { BotRow(bot: b) }.buttonStyle(.plain)
-                        }
+                Block("Bots", trailing: { BlockNote("Today · balance") }) {
+                    Rows(items: o.allBots) { b in
+                        NavigationLink(value: Route.bot(b.n)) { BotRow(bot: b) }.buttonStyle(.plain)
                     }
-                    .listCard()
                 }
                 openPositions(o)
+                lately(o)
                 nextDecision(o)
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                HStack(spacing: 9) {
-                    LogoMark(size: 30)
-                    Text("Signal Bot").font(.system(size: 18, weight: .bold))
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) { issues }
-        }
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Signal Bot")
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { issues } }
     }
 
     private var issues: some View {
@@ -298,7 +306,7 @@ struct HomeScreen: View {
             Label(count == 0 ? "All OK" : "\(count) \(count == 1 ? "issue" : "issues")",
                   systemImage: count == 0 ? "checkmark.circle" : "exclamationmark.triangle")
                 .labelStyle(.titleAndIcon)
-                .font(.system(size: 13, weight: .semibold))
+                .font(Typo.noteStrong)
                 .foregroundStyle(count == 0 ? Theme.up : Theme.warn)
         }
     }
@@ -311,65 +319,103 @@ struct HomeScreen: View {
             if let cap = live.limits?.maxOpenRiskPct { note += String(format: ", limit %.0f%%", cap) }
         }
         let s = live.stats
-        return HStack(alignment: .top, spacing: 8) {
+        return Figures {
             KeyValue("Open P&L") { MoneyText(usd: live.openPnl, signed: true) }
             KeyValue("At risk in trades", note: note) { MoneyText(usd: risk) }
             KeyValue("Win rate", note: "\(s?.wins ?? 0) of \(s?.count ?? 0) trades") {
-                Text(s?.winRate.map { String(format: "%.0f%%", $0) } ?? "—").font(.system(size: 14, weight: .semibold))
+                PlainValue(s?.winRate.map { String(format: "%.0f%%", $0) } ?? "—")
             }
         }
-        .foregroundStyle(Theme.text)
-        .card(padding: 12)
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .placed()
     }
 
     private func openPositions(_ o: Overview) -> some View {
         let groups = Insights.groups(o)
         let total = groups.reduce(0) { $0 + $1.holders.count }
-        return Block("Open positions · \(total)", trailing: {
-            if total > 0 {
-                Button("See all") { store.tab = .positions }.font(.system(size: 13, weight: .semibold))
-            }
+        return Block("Open positions", trailing: {
+            if total > 0 { BlockLink(title: "See all \(total)") { store.tab = .positions } }
         }) {
             if groups.isEmpty {
-                Text("No open positions on any bot.")
-                    .font(.system(size: 13)).foregroundStyle(Theme.muted).card()
+                EmptyNote("No open positions on any bot. A bot opens a trade when a coin breaks out on a 4-hour close.")
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(groups.enumerated()), id: \.element.id) { i, g in
-                        if i > 0 { Hairline() }
-                        groupRow(g, o)
+                Rows(items: groups) { g in
+                    NavigationLink(value: Route.position(bot: g.lead.bot, id: g.lead.position.id)) {
+                        PositionRow(position: g.lead.position, bots: g.holders.map(\.bot), liveN: o.live?.n, note: holders(g, o))
                     }
+                    .buttonStyle(.plain)
                 }
-                .listCard()
             }
         }
     }
 
-    private func groupRow(_ g: Insights.Group, _ o: Overview) -> some View {
-        let lead = g.lead
-        let who = o.bot(lead.bot)
-        let label = who?.isLive == true ? "On Live" : (who?.title ?? "Bot \(lead.bot)")
-        return NavigationLink(value: Route.position(bot: lead.bot, id: lead.position.id)) {
-            PositionRow(position: lead.position, bots: g.holders.map(\.bot), liveN: o.live?.n,
-                        detail: Text("\(label): ") + inlineMoney(lead.position.pnl, rate: store.rate, signed: true))
+    /// "On Live", "On Main and 2 more": whose numbers the row shows.
+    private func holders(_ g: Insights.Group, _ o: Overview) -> String {
+        let name = o.bot(g.lead.bot)?.shortTitle ?? "Bot \(g.lead.bot)"
+        let more = g.holders.count - 1
+        return "On \(name)" + (more > 0 ? " and \(more) more" : "")
+    }
+
+    private func lately(_ o: Overview) -> some View {
+        let events = Insights.activity(o)
+        return Block("Lately", trailing: {
+            if !events.isEmpty { BlockLink(title: "History") { store.tab = .history } }
+        }) {
+            if events.isEmpty {
+                EmptyNote("Nothing opened or closed yet.")
+            } else {
+                Rows(items: events) { ActivityRow(event: $0, liveN: o.live?.n) }
+            }
         }
-        .buttonStyle(.plain)
     }
 
     private func nextDecision(_ o: Overview) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "clock").foregroundStyle(Theme.muted)
-            Text("Next decision when the 4-hour candle closes").font(.system(size: 13)).foregroundStyle(Theme.muted)
-            Spacer()
-            Text("\(Clock.time(o.nextDecision)) IST").font(.system(size: 15, weight: .bold)).monospacedDigit()
+            Text("Next decision, when the 4-hour candle closes").font(Typo.note).foregroundStyle(Theme.muted)
+            Spacer(minLength: 8)
+            Text("\(Clock.time(o.nextDecision)) IST").font(Typo.value).monospacedDigit().fixedSize()
         }
         .foregroundStyle(Theme.text)
-        .card(padding: 12)
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
+        .card()
+        .placed(.section)
     }
+}
+
+/// Something a bot did: opened a trade that is still running, or closed one.
+struct ActivityRow: View {
+    let event: Activity
+    let liveN: Int?
+
+    var body: some View {
+        NavigationLink(value: route) {
+            HStack(spacing: 10) {
+                BotBadge(n: event.bot, live: event.bot == liveN, small: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("\(event.kind == .opened ? "Opened" : "Closed") \(event.coin)").font(Typo.title).lineLimit(1)
+                        SideTag(isLong: event.isLong)
+                    }
+                    Text("\(Clock.when(event.at)) · \(detail)")
+                        .font(Typo.small).foregroundStyle(Theme.muted).monospacedDigit().lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                MoneyText(usd: money, size: .row, signed: true, align: .trailing,
+                          extra: r.map { Money.r($0) }, extraColor: Theme.tone(r))
+                Chevron()
+            }
+            .row()
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var route: Route {
+        if let trade = event.trade { return .trade(bot: trade.bot, id: trade.trade.id) }
+        return .position(bot: event.bot, id: event.position?.id ?? "")
+    }
+
+    private var detail: String { event.trade?.trade.why ?? "still open" }
+    private var money: Double? { event.trade?.trade.money ?? event.position?.pnl }
+    private var r: Double? { event.trade != nil ? event.trade?.trade.r : event.position?.r }
 }
 
 // MARK: - Positions
@@ -379,7 +425,7 @@ struct PositionsScreen: View {
     @State private var picked: Int?
     @State private var didPick = false
 
-    private struct Row: Identifiable {
+    private struct Held: Identifiable {
         let bot: Bot
         let position: Position
         var id: String { "\(bot.n)|\(position.id)" }
@@ -389,25 +435,22 @@ struct PositionsScreen: View {
         Screen {
             if let o = store.overview {
                 let counts = Dictionary(uniqueKeysWithValues: o.allBots.map { ($0.n, $0.positions.count) })
-                let rows = o.allBots
+                let held = o.allBots
                     .filter { picked == nil || $0.n == picked }
-                    .flatMap { b in b.positions.map { Row(bot: b, position: $0) } }
+                    .flatMap { b in b.positions.map { Held(bot: b, position: $0) } }
                 BotChips(selected: $picked, counts: counts)
-                summary(rows.map(\.position))
-                VStack(spacing: 12) {
-                    if rows.isEmpty {
-                        Text("No open positions\(picked == nil ? "" : " on this bot"). A bot opens a trade when a coin breaks out on a 4-hour close.")
-                            .font(.system(size: 13)).foregroundStyle(Theme.muted).card()
-                    }
-                    ForEach(rows) { row in
-                        NavigationLink(value: Route.position(bot: row.bot.n, id: row.position.id)) {
-                            PositionCard(bot: row.bot, position: row.position)
-                        }
-                        .buttonStyle(.plain)
-                    }
+                summary(held.map(\.position))
+                if held.isEmpty {
+                    EmptyNote("No open positions\(picked == nil ? "" : " on this bot"). A bot opens a trade when a coin breaks out on a 4-hour close.")
+                        .placed()
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
+                ForEach(held) { h in
+                    NavigationLink(value: Route.position(bot: h.bot.n, id: h.position.id)) {
+                        PositionCard(bot: h.bot, position: h.position)
+                    }
+                    .buttonStyle(.plain)
+                    .placed()
+                }
             }
         }
         .navigationTitle("Positions")
@@ -420,15 +463,12 @@ struct PositionsScreen: View {
     }
 
     private func summary(_ ps: [Position]) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+        Figures {
             KeyValue("Open P&L") { MoneyText(usd: ps.compactMap(\.pnl).reduce(0, +), signed: true) }
             KeyValue("Value in trades") { MoneyText(usd: ps.compactMap(\.value).reduce(0, +)) }
             KeyValue("At risk") { MoneyText(usd: ps.compactMap(\.risk).reduce(0, +)) }
         }
-        .foregroundStyle(Theme.text)
-        .card(padding: 12)
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .placed(.first)
     }
 }
 
@@ -438,111 +478,187 @@ struct PositionScreen: View {
     let positionID: String
     @State private var resolution = "4h"
 
+    private static let steps: [String: Double] = ["1h": 3600, "4h": 14400, "1d": 86400]
+
     var body: some View {
         let bot = store.overview?.bot(botN)
         let position = bot?.positions.first { $0.id == positionID }
         Screen {
             if let bot, let position {
+                let bars = loaded(position)
+                let story = bars.flatMap { Insights.story(position, candles: $0, step: Self.steps[resolution] ?? 14400, now: Date()) }
                 header(bot, position)
-                chart(position)
+                chart(position, bars)
+                soFar(position, story)
                 outcomes(position)
                 protection(position)
                 details(position)
                 orderLog(bot, position)
             } else {
-                Text("This position has closed. You'll find it under History.")
-                    .font(.system(size: 14)).foregroundStyle(Theme.muted).card().padding(16)
+                EmptyNote("This position has closed. You'll find it under History.").placed(.first)
             }
         }
-        .navigationTitle(position?.coin ?? "Position")
+        .navigationTitle(position.map { Insights.coinKey($0.symbol) } ?? "Position")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(position?.coin ?? "")|\(resolution)") {
+        .task(id: "\(position?.coin ?? "")|\(resolution)|\(store.fetchedAt?.timeIntervalSince1970 ?? 0)") {
             if let coin = position?.coin { await store.loadCandles(symbol: coin, resolution: resolution) }
         }
     }
 
+    private func loaded(_ p: Position) -> [Candle]? {
+        if case .loaded(let bars) = store.candles(for: p.coin, resolution: resolution) { return bars }
+        return nil
+    }
+
     private func header(_ bot: Bot, _ p: Position) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 BotBadge(n: bot.n, live: bot.isLive, small: true)
-                Text(bot.title).font(.system(size: 13)).foregroundStyle(Theme.muted)
+                Text(bot.title).font(Typo.note).foregroundStyle(Theme.muted).lineLimit(1)
                 SideTag(isLong: p.isLong)
-                Text("Perpetual · \(venue(bot.venue))").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                Text("Perpetual · \(venueName(bot.venue))").font(Typo.small).foregroundStyle(Theme.muted).lineLimit(1)
             }
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 2) {
-                    MoneyText(usd: p.mark, size: 34, weight: .bold, price: true)
-                    Text("Price now · last 4-hour close").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                VStack(alignment: .leading, spacing: 3) {
+                    MoneyText(usd: p.mark, size: .figure, price: true)
+                    Text("Price now · last 4-hour close").font(Typo.small).foregroundStyle(Theme.muted)
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    MoneyText(usd: p.pnl, size: 22, weight: .bold, signed: true, align: .trailing)
-                    Text("\(Money.r(p.r)) · \(Money.pct(p.pct))").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.tone(p.r))
-                }
+                Spacer(minLength: 8)
+                MoneyText(usd: p.pnl, size: .figure2, signed: true, align: .trailing,
+                          extra: "\(Money.r(p.r)) · \(Money.pct(p.pct))", extraColor: Theme.tone(p.r))
             }
         }
         .foregroundStyle(Theme.text)
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
+        .placed(.first)
     }
 
-    private func chart(_ p: Position) -> some View {
-        VStack(spacing: 8) {
+    private func chart(_ p: Position, _ bars: [Candle]?) -> some View {
+        let long = p.isLong
+        let step = Self.steps[resolution] ?? 14400
+        let opened = Clock.parse(p.openedAt)?.timeIntervalSince1970
+        return VStack(spacing: 10) {
             Picker("Candles", selection: $resolution) {
                 Text("1H").tag("1h")
                 Text("4H").tag("4h")
                 Text("1D").tag("1d")
             }
             .pickerStyle(.segmented)
-            switch store.candles(for: p.coin, resolution: resolution) {
-            case .loaded(let bars):
-                CandleChart(bars: bars, position: p)
-            case .failed:
-                Text("Chart unavailable right now")
-                    .font(.system(size: 13)).foregroundStyle(Theme.muted).frame(maxWidth: .infinity, minHeight: 120)
-            default:
+            if let bars {
+                let shown = Array(bars.suffix(60))
+                PriceChart(
+                    bars: shown, step: step,
+                    levels: [
+                        .init(price: p.target, color: Theme.up, label: "Target", below: !long),
+                        .init(price: p.entry, color: Theme.muted, label: "Entry"),
+                        .init(price: p.stop, color: Theme.down, label: "Stop loss", below: long),
+                        .init(price: p.mark, color: Theme.text, dash: [1, 3]),
+                    ],
+                    marks: opened.flatMap { at in
+                        guard let entry = p.entry, let first = shown.first, at >= first.time else { return nil }
+                        return [PriceChart.Mark(time: at, price: entry, color: Theme.text)]
+                    } ?? [],
+                    span: opened.map { $0...Date().timeIntervalSince1970 },
+                    summary: "\(p.coin) price candles. Entry \(Money.inr(p.entry, rate: store.rate)), stop \(Money.inr(p.stop, rate: store.rate)), target \(Money.inr(p.target, rate: store.rate))."
+                )
+            } else if store.candles(for: p.coin, resolution: resolution) == .failed {
+                Text("Chart unavailable right now").font(Typo.note).foregroundStyle(Theme.muted).frame(maxWidth: .infinity, minHeight: 120)
+            } else {
                 ProgressView().tint(Theme.muted).frame(maxWidth: .infinity, minHeight: 120)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
+        .placed()
     }
 
-    private func outcomes(_ p: Position) -> some View {
-        HStack(spacing: 8) {
-            outcome("If it reaches the target", p.pnl(at: p.target), Theme.upBg)
-            outcome("If it hits the stop", p.pnl(at: p.stop), Theme.downBg)
+    private func soFar(_ p: Position, _ story: TradeStory?) -> some View {
+        let opened = Clock.parse(p.openedAt)
+        return Block("So far") {
+            VStack(alignment: .leading, spacing: 0) {
+                PositionBar(position: p, story: story, legend: true).padding(Space.inset)
+                if let opened {
+                    Hairline()
+                    FactRow("Time in the trade", note: "Opened \(Clock.when(opened)) IST") {
+                        Text(Clock.span(Date().timeIntervalSince(opened)))
+                    }
+                }
+                if let best = story?.best {
+                    Hairline()
+                    FactRow("Best point so far", note: Clock.when(Date(timeIntervalSince1970: best.time))) {
+                        MoneyText(usd: best.money, signed: true, align: .trailing, extra: best.r.map { Money.r($0) })
+                    }
+                }
+                if let worst = story?.worst {
+                    Hairline()
+                    FactRow("Worst point so far", note: Clock.when(Date(timeIntervalSince1970: worst.time))) {
+                        MoneyText(usd: worst.money, signed: true, align: .trailing, extra: worst.r.map { Money.r($0) })
+                    }
+                }
+            }
+            .listCard()
+            if opened != nil, story == nil {
+                Footnote("Switch the chart to 4H or 1D to see the best and worst points of the whole trade.")
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+    }
+
+    @ViewBuilder private func outcomes(_ p: Position) -> some View {
+        if p.target != nil || p.stop != nil {
+            HStack(spacing: 10) {
+                if p.target != nil { outcome("If it reaches the target", p.pnl(at: p.target), Theme.upBg) }
+                if p.stop != nil { outcome("If it hits the stop", p.pnl(at: p.stop), Theme.downBg) }
+            }
+            .placed()
+        }
+    }
+
+    private func outcome(_ label: String, _ usd: Double?, _ fill: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(Typo.small).foregroundStyle(Theme.text)
+            MoneyText(usd: usd, size: .figure2, signed: true)
+        }
+        .padding(Space.inset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(fill, in: RoundedRectangle(cornerRadius: Space.radius))
     }
 
     private func protection(_ p: Position) -> some View {
         Block("Orders protecting this trade") {
             VStack(spacing: 0) {
-                orderRow("Stop loss", p.stop, "\(p.stopMode ?? "fixed") · closes the trade as a loss", p.isProtected)
-                Hairline()
-                orderRow("Take profit", p.target, "Closes the trade as a win", p.isProtected)
+                orderRow("Stop loss", p.stop, "\((p.stopMode ?? "fixed").capitalizedFirst). Closes the trade as a loss.", p.isProtected)
+                if p.target != nil {
+                    Hairline()
+                    orderRow("Take profit", p.target, "Closes the trade as a win.", p.isProtected)
+                }
             }
             .listCard()
-            Text("Both orders sit on the exchange, so they work even if the bot or the server is down.\(p.stopUpdatedAt.map { " Stop last moved \(Clock.when($0)) IST." } ?? "")")
-                .font(.system(size: 12)).foregroundStyle(Theme.muted)
+            Footnote("These orders sit on the exchange, so they work even if the bot or the server is down.\(p.stopUpdatedAt.map { " The stop last moved \(Clock.when($0)) IST." } ?? "")")
         }
     }
 
+    private func orderRow(_ kind: String, _ price: Double?, _ note: String, _ ok: Bool) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                (Text("\(kind) at ") + inlineMoney(price, rate: store.rate, price: true)).font(Typo.value)
+                Text(note).font(Typo.small).foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 8)
+            StatusLabel(text: ok ? "Working" : "Check", health: ok ? .ok : .warn)
+        }
+        .row()
+    }
+
     private func details(_ p: Position) -> some View {
-        Block("Details") {
+        Block("The numbers") {
             VStack(spacing: 0) {
-                FactRow("Position value") { MoneyText(usd: p.value, align: .trailing) }
-                Hairline()
                 FactRow("Entry price") { MoneyText(usd: p.entry, align: .trailing, price: true) }
                 Hairline()
-                FactRow("Risk if stopped now") { MoneyText(usd: p.risk, align: .trailing) }
-                Hairline()
                 FactRow("Size") { Text(units(p.units)) }
+                Hairline()
+                FactRow("Position value") { MoneyText(usd: p.value, align: .trailing) }
+                Hairline()
+                FactRow("Risk if stopped now") { MoneyText(usd: p.risk, align: .trailing) }
                 if let t = p.timeStopAt {
                     Hairline()
-                    FactRow("Closes by itself on") { Text("\(Clock.when(t)), if neither is hit") }
+                    FactRow("Closes by itself", note: "if neither order is hit by then") { Text("\(Clock.when(t)) IST") }
                 }
             }
             .listCard()
@@ -553,150 +669,24 @@ struct PositionScreen: View {
         let log = Array((bot.orders ?? []).filter { $0.symbol == p.symbol }.prefix(8))
         return Block("Orders the bot sent") {
             if log.isEmpty {
-                Text("No order records for this coin.").font(.system(size: 13)).foregroundStyle(Theme.muted).card()
+                EmptyNote("No order records for this coin.")
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(log.enumerated()), id: \.element.id) { i, o in
-                        if i > 0 { Hairline() }
-                        EventRow(time: Clock.when(o.at), text: orderText(o))
-                    }
-                }
-                .listCard()
+                Rows(items: log) { o in EventRow(time: Clock.when(o.at), text: orderText(o)) }
             }
         }
     }
 
     private func orderText(_ o: Order) -> Text {
-        let what = Text("\((o.side ?? "").uppercased()) · \((o.state ?? "").replacingOccurrences(of: "_", with: " "))")
+        let side = (o.side ?? "").lowercased() == "buy" ? "Buy" : "Sell"
+        let what = Text("\(side) · \((o.state ?? "").replacingOccurrences(of: "_", with: " "))")
         guard let price = o.price else { return what }
         return what + Text(" at ") + inlineMoney(price, rate: store.rate, price: true)
     }
-
-    private func outcome(_ label: String, _ usd: Double?, _ bg: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.system(size: 12)).foregroundStyle(Theme.text)
-            MoneyText(usd: usd, size: 18, weight: .bold, signed: true)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(bg, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private func orderRow(_ kind: String, _ price: Double?, _ note: String, _ ok: Bool) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                (Text("\(kind) at ") + inlineMoney(price, rate: store.rate, price: true)).font(.system(size: 14, weight: .semibold))
-                Text(note).font(.system(size: 12)).foregroundStyle(Theme.muted)
-            }
-            Spacer()
-            StatusLabel(text: ok ? "Working" : "Check", health: ok ? .ok : .warn)
-        }
-        .foregroundStyle(Theme.text)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-    }
-
-    private func venue(_ v: String?) -> String {
-        switch v {
-        case "delta": return "Delta India"
-        case "binance": return "Binance"
-        default: return "exchange"
-        }
-    }
 }
 
-// MARK: - History
-
-struct HistoryScreen: View {
-    @EnvironmentObject private var store: Store
-    @State private var picked: Int?
-    @State private var didPick = false
-
-    var body: some View {
-        Screen {
-            if let o = store.overview {
-                let trades = Insights.trades(o, bot: picked)
-                BotChips(selected: $picked, allLabel: "All bots")
-                if !trades.isEmpty { stats(trades, who: picked.flatMap { o.bot($0)?.title } ?? "all bots") }
-                Block("Closed trades · \(trades.count)") {
-                    if trades.isEmpty {
-                        Text("No closed trades yet. A trade shows here when it hits its target or its stop.")
-                            .font(.system(size: 13)).foregroundStyle(Theme.muted).card()
-                    } else {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(trades.prefix(200).enumerated()), id: \.offset) { i, t in
-                                if i > 0 { Hairline() }
-                                TradeRow(trade: t)
-                            }
-                        }
-                        .listCard()
-                    }
-                }
-            }
-        }
-        .navigationTitle("History")
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { UpdatedClock() } }
-        .onAppear {
-            guard !didPick else { return }
-            didPick = true
-            picked = store.overview?.live?.n
-        }
-    }
-
-    private func stats(_ trades: [Trade], who: String) -> some View {
-        let wins = trades.filter { $0.money > 0 }
-        let losses = trades.filter { $0.money <= 0 }
-        let won = wins.reduce(0) { $0 + $1.money }
-        let lost = losses.reduce(0) { $0 + $1.money }
-        let totalR = trades.compactMap(\.r).reduce(0, +)
-        let fees = trades.compactMap(\.fees).reduce(0, +)
-        let winShare = CGFloat(wins.count) / CGFloat(max(trades.count, 1))
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 2) {
-                    MoneyText(usd: won + lost, size: 28, weight: .bold, signed: true)
-                    Text("Closed trades on \(who), after fees").font(.system(size: 12)).foregroundStyle(Theme.muted)
-                }
-                Spacer()
-                ChangePill(text: Money.r(totalR), up: totalR >= 0)
-            }
-            GeometryReader { g in
-                HStack(spacing: 2) {
-                    Rectangle().fill(Theme.up).frame(width: max(0, (g.size.width - 2) * winShare))
-                    Rectangle().fill(Theme.down)
-                }
-                .clipShape(Capsule())
-            }
-            .frame(height: 8)
-            .padding(.top, 14)
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("\(wins.count) won").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.up)
-                    MoneyText(usd: won, size: 13, signed: true)
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text("\(losses.count) lost").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.down)
-                    MoneyText(usd: lost, size: 13, signed: true, align: .trailing)
-                }
-            }
-            .padding(.top, 8)
-            Hairline().padding(.top, 12)
-            HStack(alignment: .top, spacing: 8) {
-                KeyValue("Win rate", note: "\(wins.count) of \(trades.count)") {
-                    Text(String(format: "%.0f%%", Double(wins.count) / Double(trades.count) * 100)).font(.system(size: 14, weight: .semibold))
-                }
-                KeyValue("Average win") { MoneyText(usd: wins.isEmpty ? nil : won / Double(wins.count), signed: true) }
-                KeyValue("Average loss") { MoneyText(usd: losses.isEmpty ? nil : lost / Double(losses.count), signed: true) }
-                KeyValue("Fees paid") { MoneyText(usd: fees) }
-            }
-            .padding(.top, 12)
-        }
-        .foregroundStyle(Theme.text)
-        .card()
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-    }
+extension String {
+    /// "trailing (each 4h close)" -> "Trailing (each 4h close)".
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
 // MARK: - One bot
@@ -721,7 +711,7 @@ struct BotScreen: View {
                     limits(bot)
                     lastTrades(bot)
                 } else {
-                    StateBanner(bot: bot)
+                    StateBanner(bot: bot, gap: .first)
                 }
             }
         }
@@ -735,7 +725,7 @@ struct BotScreen: View {
                 } label: {
                     Label(stopped ? "Restart" : "Stop", systemImage: stopped ? "play.fill" : "stop.fill")
                         .labelStyle(.titleAndIcon)
-                        .font(.system(size: 13, weight: .bold))
+                        .font(Typo.noteStrong)
                         .foregroundStyle(stopped ? Theme.up : Theme.down)
                 }
             }
@@ -744,26 +734,24 @@ struct BotScreen: View {
 
     private func head(_ bot: Bot) -> some View {
         let tagline = bot.kind == "live" ? "real money on Delta India" : (bot.kind == "demo" ? "Binance demo account" : "paper money, no real trades")
-        return BalanceHead(bot: bot, size: 34, tagline: tagline) {
+        return BalanceHead(bot: bot, tagline: tagline) {
             HStack(spacing: 6) {
-                StatusLabel(text: bot.stateText, health: bot.health)
-                Text("· next decision \(Clock.time(store.overview?.nextDecision)) IST").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                StatusLabel(text: bot.stateShort, health: bot.health)
+                Text("· next decision \(Clock.time(store.overview?.nextDecision)) IST")
+                    .font(Typo.note).foregroundStyle(Theme.muted).lineLimit(1)
             }
         }
     }
 
     private func dipCard(_ bot: Bot) -> some View {
         let dip = Insights.biggestDip(bot.points)
-        return HStack(alignment: .top, spacing: 8) {
+        return Figures {
             KeyValue("Biggest dip so far", note: dip.amount < 0 ? Money.pct(dip.pct) + " from the high" : "none yet") {
                 MoneyText(usd: dip.amount, color: dip.amount < 0 ? Theme.down : Theme.text)
             }
             KeyValue("Started with") { MoneyText(usd: bot.initial) }
         }
-        .foregroundStyle(Theme.text)
-        .card(padding: 12)
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .placed()
     }
 
     private func money(_ bot: Bot) -> some View {
@@ -779,32 +767,32 @@ struct BotScreen: View {
                     FactRow("Funding and other") { MoneyText(usd: other, signed: true, align: .trailing) }
                 }
                 Hairline()
-                FactRow("Balance") { MoneyText(usd: bot.balance, size: 17, weight: .bold, align: .trailing) }
+                FactRow("Balance") { MoneyText(usd: bot.balance, size: .row, align: .trailing) }
                     .background(Theme.s2)
             }
             .listCard()
-            (Text("Fees and GST paid so far: ") + inlineMoney(bot.stats?.fees, rate: store.rate) + Text(". They are already taken out of the closed trades."))
-                .font(.system(size: 12)).foregroundStyle(Theme.muted)
+            Footnote(Text("Fees and GST paid so far: ") + inlineMoney(bot.stats?.fees, rate: store.rate) + Text(". They are already taken out of the closed trades."))
         }
     }
 
     private func positions(_ bot: Bot) -> some View {
-        Block("Open positions · \(bot.positions.count)") {
+        Block("Open positions", trailing: { BlockNote("\(bot.positions.count)") }) {
             if bot.positions.isEmpty {
-                Text("No open positions.").font(.system(size: 13)).foregroundStyle(Theme.muted).card()
+                EmptyNote("No open positions.")
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(bot.positions.enumerated()), id: \.element.id) { i, p in
-                        if i > 0 { Hairline() }
-                        NavigationLink(value: Route.position(bot: bot.n, id: p.id)) {
-                            PositionRow(position: p, detail: Text("P&L ") + inlineMoney(p.pnl, rate: store.rate, signed: true))
-                        }
-                        .buttonStyle(.plain)
+                Rows(items: bot.positions) { p in
+                    NavigationLink(value: Route.position(bot: bot.n, id: p.id)) {
+                        PositionRow(position: p, note: opened(p))
                     }
+                    .buttonStyle(.plain)
                 }
-                .listCard()
             }
         }
+    }
+
+    private func opened(_ p: Position) -> String {
+        guard let at = Clock.parse(p.openedAt) else { return "Open now" }
+        return "Opened \(Clock.when(at)) · \(Clock.span(Date().timeIntervalSince(at)))"
     }
 
     private func limits(_ bot: Bot) -> some View {
@@ -837,27 +825,26 @@ struct BotScreen: View {
                 }
                 .listCard()
             } else {
-                Text("This bot doesn't report its account limits.").font(.system(size: 13)).foregroundStyle(Theme.muted).card()
+                EmptyNote("This bot doesn't report its account limits.")
             }
         }
     }
 
     private func lastTrades(_ bot: Bot) -> some View {
-        Block("Last closed trades", trailing: {
-            if bot.trades.count > 3 {
-                Button("See all \(bot.trades.count)") { store.tab = .history }.font(.system(size: 13, weight: .semibold))
+        let last = bot.trades.prefix(3).map { TradeRef(bot: bot.n, trade: $0) }
+        return Block("Last closed trades", trailing: {
+            if bot.trades.count > last.count {
+                BlockLink(title: "See all \(bot.trades.count)") {
+                    store.historyBot = bot.n
+                    store.historyPicked = true
+                    store.tab = .history
+                }
             }
         }) {
-            if bot.trades.isEmpty {
-                Text("No closed trades yet.").font(.system(size: 13)).foregroundStyle(Theme.muted).card()
+            if last.isEmpty {
+                EmptyNote("No closed trades yet.")
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(bot.trades.prefix(3).enumerated()), id: \.offset) { i, t in
-                        if i > 0 { Hairline() }
-                        TradeRow(trade: t)
-                    }
-                }
-                .listCard()
+                Rows(items: last) { TradeRow(ref: $0, showBot: false) }
             }
         }
     }
@@ -871,15 +858,9 @@ struct HealthScreen: View {
     var body: some View {
         Screen {
             if let o = store.overview {
-                banner(o)
+                banner(o).placed(.first)
                 Block("Every bot") {
-                    VStack(spacing: 0) {
-                        ForEach(Array(o.allBots.enumerated()), id: \.element.id) { i, b in
-                            if i > 0 { Hairline() }
-                            BotHealthRow(bot: b)
-                        }
-                    }
-                    .listCard()
+                    Rows(items: o.allBots) { BotHealthRow(bot: $0) }
                 }
                 alerts(o)
                 audit(o)
@@ -889,54 +870,54 @@ struct HealthScreen: View {
         .toolbar { ToolbarItem(placement: .topBarTrailing) { UpdatedClock() } }
     }
 
-    @ViewBuilder private func banner(_ o: Overview) -> some View {
+    private func banner(_ o: Overview) -> Banner {
         let bad = o.allBots.filter { $0.health != .ok }
-        let alerts = o.alerts ?? []
-        if bad.isEmpty && alerts.isEmpty {
-            Banner(title: "Everything is working", message: "Every bot is answering and every check passes.", tone: .info)
-        } else {
-            let title = bad.isEmpty
-                ? "\(alerts.count) alert\(alerts.count == 1 ? "" : "s") firing"
-                : "\(bad.count) \(bad.count == 1 ? "bot needs" : "bots need") a look"
-            let lines = bad.map { b in "\(b.title): \(b.stateText)\(b.state?.reason.map { " (\($0))" } ?? "")." }
-            Banner(title: title, message: (lines + ["Open trades keep their stops on the exchange."]).joined(separator: " "))
+        let firing = o.problems
+        if bad.isEmpty && firing.isEmpty {
+            return Banner(title: "Everything is working", message: "Every bot is answering and no alert is firing.", tone: .info)
         }
+        let title = bad.isEmpty
+            ? "\(firing.count) alert\(firing.count == 1 ? "" : "s") firing"
+            : "\(bad.count) \(bad.count == 1 ? "bot needs" : "bots need") a look"
+        let lines = bad.map { b in "\(b.title): \(b.stateText).\(b.state?.sentence.map { " \($0)" } ?? "")" }
+        return Banner(title: title, message: (lines + ["Open trades keep their stops on the exchange."]).joined(separator: " "))
     }
 
     private func alerts(_ o: Overview) -> some View {
-        let alerts = o.alerts ?? []
-        return Block("Alerts firing now") {
+        let firing = o.problems
+        return Block("Alerts firing now", trailing: { BlockNote("\(firing.count)") }) {
             if o.alerts == nil {
-                Text("Alerts are not connected to this app.").font(.system(size: 13)).foregroundStyle(Theme.muted).card()
-            } else if alerts.isEmpty {
-                Text("No alerts firing. The same alerts go to Telegram.").font(.system(size: 13)).foregroundStyle(Theme.muted).card()
+                EmptyNote("Alerts are not connected to this app.")
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(alerts.enumerated()), id: \.offset) { i, a in
-                        if i > 0 { Hairline() }
+                if firing.isEmpty {
+                    EmptyNote("No alerts firing. The same alerts go to Telegram.")
+                } else {
+                    Rows(items: firing) { a in
                         EventRow(time: Clock.when(a.since),
-                                 text: Text(a.summary ?? a.name ?? "Alert") + Text(a.bot.map { " · \($0)" } ?? "").foregroundColor(Theme.muted))
+                                 text: Text(a.summary ?? a.name ?? "Alert") + Text(a.bot.map { " · \($0)" } ?? "").foregroundColor(Theme.muted),
+                                 note: a.action)
                     }
                 }
-                .listCard()
+                if let beat = o.heartbeat {
+                    Footnote("The alert system is alive: its heartbeat has run since \(Clock.when(beat.since, time: false)).")
+                } else {
+                    Footnote(Text("The alert system's heartbeat is missing, so alerts may not be reaching you.").foregroundColor(Theme.warn))
+                }
             }
         }
     }
 
     private func audit(_ o: Overview) -> some View {
-        let rows = Insights.audit(o)
+        let rows = Array(Insights.audit(o).prefix(15))
         return Block("Stops and restarts") {
             if rows.isEmpty {
-                Text("No stops or restarts yet.").font(.system(size: 13)).foregroundStyle(Theme.muted).card()
+                EmptyNote("No stops or restarts yet.")
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(rows.prefix(15).enumerated()), id: \.offset) { i, row in
-                        if i > 0 { Hairline() }
-                        EventRow(time: Clock.when(row.entry.at),
-                                 text: Text("\(row.bot): \(row.entry.verb)\(row.entry.succeeded == false ? " (refused)" : ""). \(row.entry.reason ?? "")"))
-                    }
+                Rows(items: rows) { row in
+                    EventRow(time: Clock.when(row.entry.at),
+                             text: Text("\(row.bot): \(row.entry.verb)\(row.entry.succeeded == false ? " (refused)" : "")."),
+                             note: row.entry.reason)
                 }
-                .listCard()
             }
         }
     }
@@ -954,38 +935,41 @@ struct BotHealthRow: View {
             } label: {
                 HStack(spacing: 10) {
                     BotBadge(n: bot.n, live: bot.isLive)
-                    Text(bot.title).font(.system(size: 15, weight: .bold))
-                    Spacer()
+                    Text(bot.title).font(Typo.title).lineLimit(1)
+                    Spacer(minLength: 8)
                     summary(comps)
                     if !comps.isEmpty {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(.caption, weight: .semibold))
                             .foregroundStyle(Theme.muted)
                             .rotationEffect(.degrees(open ? 180 : 0))
                     }
                 }
-                .foregroundStyle(Theme.text)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 52)
-                .contentShape(Rectangle())
+                .row()
             }
             .buttonStyle(.plain)
+            .disabled(comps.isEmpty)
+            .accessibilityHint(comps.isEmpty ? "" : "Shows each check")
             if open {
                 ForEach(comps) { c in
                     Hairline()
                     HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(c.name ?? "Check").font(.system(size: 14, weight: .semibold))
-                            Text(c.detail ?? "").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(c.name ?? "Check").font(Typo.value)
+                            if let detail = c.detail, !detail.isEmpty {
+                                Text(detail).font(Typo.small).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
-                        Spacer()
+                        Spacer(minLength: 8)
                         Image(systemName: c.isHealthy ? "checkmark.circle" : "exclamationmark.triangle")
+                            .font(Typo.noteStrong)
                             .foregroundStyle(c.isHealthy ? Theme.up : Theme.warn)
+                            .accessibilityLabel(c.isHealthy ? "Working" : "Has a problem")
                     }
                     .foregroundStyle(Theme.text)
-                    .padding(.leading, 48)
-                    .padding(.trailing, 14)
-                    .padding(.vertical, 10)
+                    .padding(.leading, Space.inset + 36)
+                    .padding(.trailing, Space.inset)
+                    .padding(.vertical, 12)
                 }
             }
         }
@@ -999,23 +983,8 @@ struct BotHealthRow: View {
         } else if !comps.isEmpty, comps.allSatisfy(\.isHealthy), bot.health == .ok {
             StatusLabel(text: "All \(comps.count) OK", health: .ok)
         } else {
-            StatusLabel(text: bot.stateText, health: bot.health)
+            StatusLabel(text: bot.stateShort, health: bot.health)
         }
-    }
-}
-
-struct EventRow: View {
-    let time: String
-    let text: Text
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(time).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted).frame(width: 92, alignment: .leading)
-            text.font(.system(size: 13)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 }
 
@@ -1032,18 +1001,12 @@ struct ControlScreen: View {
         Screen {
             if let o = store.overview {
                 Text("Stopping a bot blocks **new** trades. Open trades stay open, and their stops and targets stay on the exchange.")
-                    .font(.system(size: 14))
+                    .font(Typo.body)
                     .foregroundStyle(Theme.text)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 14)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .placed(.first)
                 Block("Which bot?") {
-                    VStack(spacing: 0) {
-                        ForEach(Array(o.allBots.enumerated()), id: \.element.id) { i, b in
-                            if i > 0 { Hairline() }
-                            pickRow(b)
-                        }
-                    }
-                    .listCard()
+                    Rows(items: o.allBots) { pickRow($0) }
                 }
                 form
                 stoppedList(o)
@@ -1086,23 +1049,20 @@ struct ControlScreen: View {
             if on { store.controlPicks.remove(b.n) } else { store.controlPicks.insert(b.n) }
             outcomes = []
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Image(systemName: on ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 22))
+                    .font(.system(.title3))
                     .foregroundStyle(on ? Theme.accent : Theme.muted)
                 BotBadge(n: b.n, live: b.isLive)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(b.title).font(.system(size: 15, weight: .bold))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(b.title).font(Typo.title).lineLimit(1)
                     Text("\(b.kindText) · \(b.positions.count) open position\(b.positions.count == 1 ? "" : "s")")
-                        .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                        .font(Typo.small).foregroundStyle(Theme.muted).lineLimit(1)
                 }
-                Spacer()
-                StatusLabel(text: b.stateText, health: b.health)
+                Spacer(minLength: 8)
+                StatusLabel(text: b.stateShort, health: b.health)
             }
-            .foregroundStyle(Theme.text)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 56)
-            .contentShape(Rectangle())
+            .row()
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
@@ -1110,88 +1070,79 @@ struct ControlScreen: View {
 
     private var form: some View {
         let ready = !store.controlPicks.isEmpty && !busy
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("Why? This goes in the bot's log.").font(.system(size: 13, weight: .semibold)).padding(.top, 16)
-            TextField("For example: travelling for two days", text: $reason)
-                .textInputAutocapitalization(.sentences)
-                .padding(.horizontal, 12)
-                .frame(height: 48)
-                .background(Theme.s1, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.muted.opacity(0.6)))
-            Text("Operator token").font(.system(size: 13, weight: .semibold)).padding(.top, 10)
-            SecureField("OPERATOR_TOKEN from the server's .env", text: $store.token)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .padding(.horizontal, 12)
-                .frame(height: 48)
-                .background(Theme.s1, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.muted.opacity(0.6)))
-            Toggle("Remember the token on this iPhone (Keychain)", isOn: $store.rememberToken)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.muted)
-                .tint(Theme.accent)
-                .frame(minHeight: 44)
-            HStack(spacing: 8) {
-                Button {
-                    ask("halt")
-                } label: {
-                    Label("Stop", systemImage: "stop.fill")
-                        .font(.system(size: 16, weight: .bold))
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .foregroundStyle(Theme.bg)
-                        .background(Theme.down, in: RoundedRectangle(cornerRadius: 10))
+        return Block("Stop or restart") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Why? This goes in the bot's log.").font(Typo.noteStrong)
+                TextField("For example: travelling for two days", text: $reason)
+                    .textInputAutocapitalization(.sentences)
+                    .modifier(FieldBox())
+                Text("Operator token").font(Typo.noteStrong).padding(.top, 6)
+                SecureField("OPERATOR_TOKEN from the server's .env", text: $store.token)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .modifier(FieldBox())
+                Toggle("Remember the token on this iPhone (Keychain)", isOn: $store.rememberToken)
+                    .font(Typo.note)
+                    .foregroundStyle(Theme.muted)
+                    .tint(Theme.accent)
+                    .frame(minHeight: 44)
+                HStack(spacing: 10) {
+                    Button {
+                        ask("halt")
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                            .font(Typo.section)
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .foregroundStyle(Theme.bg)
+                            .background(Theme.down, in: RoundedRectangle(cornerRadius: Space.radius))
+                    }
+                    Button {
+                        ask("resume")
+                    } label: {
+                        Label("Restart", systemImage: "play.fill")
+                            .font(Typo.section)
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .foregroundStyle(Theme.text)
+                            .background(Theme.s2, in: RoundedRectangle(cornerRadius: Space.radius))
+                            .overlay(RoundedRectangle(cornerRadius: Space.radius).stroke(Theme.line))
+                    }
                 }
-                Button {
-                    ask("resume")
-                } label: {
-                    Label("Restart", systemImage: "play.fill")
-                        .font(.system(size: 16, weight: .bold))
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .foregroundStyle(Theme.text)
-                        .background(Theme.s2, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+                .buttonStyle(.plain)
+                .disabled(!ready)
+                .opacity(ready ? 1 : 0.45)
+                Text(store.controlPicks.isEmpty ? "Tick the bots above first." : "Acts on: \(pickedBots.map(\.title).joined(separator: ", "))")
+                    .font(Typo.small)
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity)
+                if busy { ProgressView().tint(Theme.muted).frame(maxWidth: .infinity) }
+                ForEach(outcomes) { r in
+                    Label(r.text, systemImage: r.ok ? "checkmark.circle" : "xmark.circle")
+                        .font(Typo.note)
+                        .foregroundStyle(r.ok ? Theme.up : Theme.down)
                 }
             }
-            .buttonStyle(.plain)
-            .disabled(!ready)
-            .opacity(ready ? 1 : 0.45)
-            .padding(.top, 6)
-            Text(store.controlPicks.isEmpty ? "Tick the bots above first." : "Acts on: \(pickedBots.map(\.title).joined(separator: ", "))")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.muted)
-                .frame(maxWidth: .infinity)
-            if busy { ProgressView().tint(Theme.muted).frame(maxWidth: .infinity) }
-            ForEach(outcomes) { r in
-                Text(r.text).font(.system(size: 13)).foregroundStyle(r.ok ? Theme.up : Theme.down)
-            }
+            .foregroundStyle(Theme.text)
         }
-        .foregroundStyle(Theme.text)
-        .padding(.horizontal, 16)
     }
 
     private func stoppedList(_ o: Overview) -> some View {
         let stopped = o.allBots.filter { $0.stateName == "stopped" }
         return Block("Stopped right now") {
             if stopped.isEmpty {
-                Text("No bot is stopped.").font(.system(size: 13)).foregroundStyle(Theme.muted).card()
+                EmptyNote("No bot is stopped.")
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(stopped.enumerated()), id: \.element.id) { i, b in
-                        if i > 0 { Hairline() }
-                        HStack(spacing: 10) {
-                            BotBadge(n: b.n, live: b.isLive)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(b.title).font(.system(size: 15, weight: .bold))
-                                Text("Since \(Clock.when(b.state?.since)) IST\(b.state?.reason.map { " · \($0)" } ?? "")")
-                                    .font(.system(size: 12)).foregroundStyle(Theme.muted)
-                            }
-                            Spacer()
+                Rows(items: stopped) { b in
+                    HStack(spacing: 10) {
+                        BotBadge(n: b.n, live: b.isLive)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(b.title).font(Typo.title)
+                            Text("Since \(Clock.when(b.state?.since)) IST\(b.state?.reason.map { " · \($0)" } ?? "")")
+                                .font(Typo.small).foregroundStyle(Theme.muted)
                         }
-                        .foregroundStyle(Theme.text)
-                        .padding(14)
+                        Spacer()
                     }
+                    .row()
                 }
-                .listCard()
             }
         }
     }
@@ -1201,17 +1152,15 @@ struct ControlScreen: View {
             Button {
                 store.showSettings = true
             } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Server address").font(.system(size: 15, weight: .bold))
-                        Text(store.address).font(.system(size: 12).monospaced()).foregroundStyle(Theme.muted).lineLimit(1)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Server address").font(Typo.title)
+                        Text(store.address).font(Typo.small.monospaced()).foregroundStyle(Theme.muted).lineLimit(1)
                     }
-                    Spacer()
-                    Image(systemName: "chevron.right").foregroundStyle(Theme.muted)
+                    Spacer(minLength: 8)
+                    Chevron()
                 }
-                .foregroundStyle(Theme.text)
-                .padding(14)
-                .contentShape(Rectangle())
+                .row()
             }
             .buttonStyle(.plain)
             .listCard()

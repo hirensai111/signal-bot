@@ -116,6 +116,7 @@ still open.
 | `time_stop close failed` | The 30-day time stop could not close the position | Retries every minute; close by hand if it persists. |
 | **WAITING TO START**, reason `scheduled_start: entries open at ...` | `ENTRIES_NOT_BEFORE` is in the future | Nothing: the bot opens entries on its own at that time and says so on Telegram. Change the time in `.env` and restart the bot to move it. |
 | `portfolio_drawdown` breaker | Equity is 20% or more below its peak | New entries stop; open positions keep their stops. It clears when the drawdown recovers below 20%. Review before deciding to continue. |
+| `portfolio_loss_pause` breaker | The cooling-off pause: `loss_pause_after` losing trades in a row | Nothing: new entries stop for `loss_pause_hours` after the latest loss and start again on their own; open positions keep their stops. The reason names the time it ends. |
 | Trend decision refused `portfolio:<rule>` | The shared-account rules refused an entry (`correlated_risk`, `max_open_risk`, `max_entries_per_bar`, ...) | Normal. Each refusal is a cancelled signal row and a `RISK_DENIED` event with the rule. |
 
 ## Tracing a trade

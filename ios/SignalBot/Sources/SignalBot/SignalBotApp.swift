@@ -1,5 +1,6 @@
 import SignalCore
 import SwiftUI
+import UIKit
 
 /// Signal Bot for iPhone: every bot, natively, from the server's phone service
 /// (signal_bot/phone) over Tailscale.
@@ -7,12 +8,24 @@ import SwiftUI
 struct SignalBotApp: App {
     @StateObject private var store = Store()
 
+    init() {
+        // The range and filter switches in the app's own colours: the chosen part is a
+        // light pill with dark text, the same as the bot filter chips.
+        let switches = UISegmentedControl.appearance()
+        switches.backgroundColor = UIColor(Theme.s2)
+        switches.selectedSegmentTintColor = UIColor(Theme.text)
+        switches.setTitleTextAttributes([.foregroundColor: UIColor(Theme.muted)], for: .normal)
+        switches.setTitleTextAttributes([.foregroundColor: UIColor(Theme.bg)], for: .selected)
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
+                // text follows the phone's size setting, up to where the rows still fit
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         }
     }
 }
@@ -27,6 +40,7 @@ enum Tab: Hashable { case home, positions, history, health, control }
 enum Route: Hashable {
     case bot(Int)
     case position(bot: Int, id: String)
+    case trade(bot: Int, id: String)
 }
 
 struct RootView: View {
@@ -83,6 +97,7 @@ struct MainTabs: View {
                     switch route {
                     case .bot(let n): BotScreen(n: n)
                     case .position(let bot, let id): PositionScreen(botN: bot, positionID: id)
+                    case .trade(let bot, let id): TradeScreen(botN: bot, tradeID: id)
                     }
                 }
                 .toolbarBackground(Theme.bg, for: .navigationBar)
@@ -100,12 +115,12 @@ struct LoadingView: View {
         VStack(spacing: 18) {
             Spacer()
             LogoMark(size: 88)
-            Text("Signal Bot").font(.system(size: 24, weight: .bold)).foregroundStyle(Theme.text)
+            Text("Signal Bot").font(Typo.figure2).foregroundStyle(Theme.text)
             ProgressView().tint(Theme.muted)
-            Text("Connecting to your server…").font(.footnote).foregroundStyle(Theme.muted)
+            Text("Connecting to your server…").font(Typo.note).foregroundStyle(Theme.muted)
             Spacer()
             Button("Server address") { store.showSettings = true }
-                .font(.footnote.weight(.semibold))
+                .font(Typo.noteStrong)
                 .foregroundStyle(Theme.muted)
                 .frame(minHeight: 44)
         }
@@ -122,18 +137,18 @@ struct ConnectionView: View {
             Spacer()
             LogoMark(size: 64)
             Text(store.serverAnswered ? "Your server answered, but not as expected" : "Can't reach your server")
-                .font(.system(size: 26, weight: .bold))
+                .font(Typo.figure)
                 .foregroundStyle(Theme.text)
-            Text(message).font(.subheadline).foregroundStyle(Theme.muted)
+            Text(message).font(Typo.body).foregroundStyle(Theme.muted)
             if !store.serverAnswered {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Is Tailscale on and connected on this phone?", systemImage: "network")
                     Label("Is the phone app running on the server?", systemImage: "server.rack")
                 }
-                .font(.footnote)
+                .font(Typo.note)
                 .foregroundStyle(Theme.warn)
             }
-            Text(store.address).font(.footnote.monospaced()).foregroundStyle(Theme.muted).lineLimit(2)
+            Text(store.address).font(Typo.note.monospaced()).foregroundStyle(Theme.muted).lineLimit(2)
             Spacer()
             Button {
                 Task { await store.refresh() }

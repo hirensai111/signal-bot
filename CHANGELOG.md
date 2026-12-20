@@ -16,6 +16,17 @@ strategy at 1%, replacing the +1.5R bot.
   no `.env` and holds no secret; Stop and Restart pass the phone's token to the bot.
   Logo: dark tile, two yellow candles (`scripts/build_phone_icons.py` draws the icons).
   See docs/deployment.md, "Phone app".
+- **Each trade's story, for the phone and iPhone apps.** A bot's `/api/status` now gives
+  every closed trade the plan it was opened with (first and last stop, target, size,
+  when it opened, from its order and first entry fill) plus gross P&L, funding and
+  entry slippage, and gives open positions their opening time. The phone service adds
+  what it risked (1R in money), the hold time and a plain reason for the exit, and
+  `/api/candles` takes `start`/`end` (and `15m`) for the candles of a past trade.
+  The iPhone app has a page for each closed trade (candles with entry, exit, stops and
+  target; its best and worst points; step by step; every number), a History with
+  win/loss runs, results by coin and by month, a "Lately" list on Home, and "so far"
+  figures on open positions. Alerts name the bot they are about, and the always-on
+  heartbeat no longer counts as an issue.
 - **Balance history for the live Delta bot:** it now records its wallet balance plus
   open P&L every 5 minutes (`delta_equity.json`, read-only calls) and reports an
   account summary, so the control room and phone app show its balance. The first
@@ -57,6 +68,21 @@ strategy at 1%, replacing the +1.5R bot.
   database and paper checkpoint, empties both, and starts a fresh $5,000 account.
 
 ### Fixed
+- **A pause after a run of losses was reported as a drawdown halt.** The cooling-off
+  pause opened the `portfolio_drawdown` breaker with "drawdown 4.5% >= halt 20%", in
+  the control room, Telegram and the phone app. It now opens its own breaker,
+  `portfolio_loss_pause`, whose reason gives the number of losses and when the pause
+  ends; `portfolio_drawdown` opens only for a real drawdown halt. Entries are blocked
+  exactly as before. The phone app says "Paused after 7 losses in a row" and when new
+  trades start again.
+- **A bot that started inside a pause paged "Risk governor cannot evaluate limits".**
+  With a breaker open the governor's health gauge was never set, so after a restart it
+  stayed 0 and the critical `RiskGovernorUnhealthy` alert fired for the whole pause.
+  Blocking on a breaker now reads as healthy (a failed state store still reads
+  unhealthy).
+- **The iPhone app could not read the real bots' data** (it showed "Can't reach your
+  server"): one field of an unexpected type failed the whole answer. Fields it can't
+  read now count as missing.
 - **Delta rejected every entry the bot would have sent.** The order type went out as
   `limit_ioc`; Delta accepts only `limit_order` and `market_order`. It is now sent as
   `limit_order` with `time_in_force: ioc`. Found and confirmed fixed on Delta's testnet

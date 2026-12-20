@@ -9,7 +9,8 @@ Endpoints
 ---------
 ``GET  /``                          the app (installable: add it to the home screen)
 ``GET  /api/overview``              every bot, shaped for the app (US dollars)
-``GET  /api/candles``               candles for one coin (Delta India, public data)
+``GET  /api/candles``               candles for one coin (Delta India, public data);
+                                   ``start``/``end`` (unix seconds) ask for a past window
 ``POST /api/bots/{n}/halt|resume``  passed to bot *n* (Bearer OPERATOR_TOKEN)
 """
 
@@ -43,7 +44,9 @@ STATIC_FILES = {
     "apple-touch-icon.png": "image/png",
 }
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,20}$")
-RESOLUTIONS = {"1h": 3600, "4h": 14400, "1d": 86400}
+RESOLUTIONS = {"15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
+MAX_CANDLES = 500  # per request; a longer window is refused
+CANDLE_CACHE_SIZE = 200
 CACHE_SECONDS = 4.0
 
 
@@ -77,7 +80,7 @@ class PhoneServer:
         self._session: aiohttp.ClientSession | None = None
         self._overview: tuple[float, dict] | None = None
         self._overview_lock = asyncio.Lock()
-        self._candles: dict[tuple[str, str], tuple[float, list]] = {}
+        self._candles: dict[tuple, tuple[float, list]] = {}
         self._runner: web.AppRunner | None = None
         self.app = self.build_app()
 
@@ -178,7 +181,7 @@ class PhoneServer:
             async with s.get(url, params={"active": "true"}) as r:
                 if r.status != 200:
                     return None
-                return alert_rows(await r.json(content_type=None))
+                return alert_rows(await r.json(content_type=None), list(self.bots.values()))
         except (TimeoutError, aiohttp.ClientError, ValueError):
             return None
 
@@ -215,12 +218,27 @@ class PhoneServer:
         resolution = request.query.get("resolution", "4h").lower()
         if not SYMBOL_RE.match(symbol) or resolution not in RESOLUTIONS:
             return _json({"error": "symbol or resolution not allowed"}, 400)
-        key = (symbol, resolution)
+        step = RESOLUTIONS[resolution]
+        now = int(time.time())
+        if "start" in request.query or "end" in request.query:
+            # a past window, for a closed trade (unix seconds)
+            try:
+                start, end = int(request.query["start"]), int(request.query["end"])
+            except (KeyError, ValueError):
+                return _json({"error": "start and end must be whole seconds"}, 400)
+            end = min(end, now)
+            if start <= 0 or end <= start or (end - start) // step > MAX_CANDLES:
+                return _json({"error": "window not allowed"}, 400)
+            start -= start % step  # whole candles, so repeat requests share a cache entry
+            key = (symbol, resolution, start, end - end % step)
+            keep = 3600 if end < now - step else 60  # a finished window no longer changes
+        else:
+            end, start = now, now - step * 60
+            key = (symbol, resolution)
+            keep = 60
         hit = self._candles.get(key)
-        if hit and time.monotonic() - hit[0] < 60:
+        if hit and time.monotonic() - hit[0] < keep:
             return _json({"symbol": symbol, "resolution": resolution, "candles": hit[1]})
-        end = int(time.time())
-        start = end - RESOLUTIONS[resolution] * 60
         try:
             s = await self.session()
             async with s.get(
@@ -248,6 +266,8 @@ class PhoneServer:
             ),
             key=lambda c: c[0],
         )
+        while len(self._candles) >= CANDLE_CACHE_SIZE:
+            self._candles.pop(next(iter(self._candles)))  # oldest first
         self._candles[key] = (time.monotonic(), candles)
         return _json({"symbol": symbol, "resolution": resolution, "candles": candles})
 

@@ -11,8 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import func, select
 
-from signal_bot.db.models import TradeResult
+from signal_bot.db.models import Fill, Order, TradeResult
 from signal_bot.observability import metrics
 from signal_bot.observability.logging import JsonFormatter, bind
 from signal_bot.observability.positions import PositionView
@@ -220,6 +221,80 @@ async def test_status_lists_closed_trades_newest_first(ops):
     assert float(newest["entry"]) == 100.5 and newest["exit_reason"] == "trail"
     assert older["net_pnl"] == -50 and older["realized_r"] == -1
     assert newest["closed_at"].startswith("2026-11-20T09:00")
+
+
+async def test_a_closed_trade_carries_the_plan_it_was_opened_with(ops):
+    h, client, view = ops
+    sig = await h.make_signal()
+    await h.submit(sig)
+    await view.drain()
+    held = (await (await client.get("/api/status")).json())["protection"][0]
+    assert held["opened_at"]
+    async with h.raw_factory() as session:
+        order = (await session.execute(select(Order).where(Order.signal_id == sig.id))).scalar_one()
+        first_fill = (
+            await session.execute(
+                select(func.min(Fill.occurred_at)).where(Fill.order_id == order.id)
+            )
+        ).scalar_one()
+        session.add(
+            TradeResult(
+                signal_id=sig.id,
+                venue="paper",
+                symbol=order.symbol,
+                side="long",
+                intended_entry=order.intended_entry,
+                actual_entry=order.avg_fill_price,
+                exit_price=order.stop_loss_price,
+                exit_reason="sl_hit",
+                size_requested=order.size,
+                size_filled=order.filled_size,
+                gross_pnl=Decimal("-48"),
+                fees=Decimal("1.5"),
+                funding=Decimal("-0.5"),
+                net_pnl=Decimal("-50"),
+                signal_r=Decimal("-1"),
+                realized_r=Decimal("-1"),
+                entry_slippage_bps=Decimal("1.5"),
+                closed_at=datetime(2026, 11, 20, 8, tzinfo=timezone.utc),
+            )
+        )
+        # a trade whose order is gone still lists, with the plan empty
+        session.add(
+            TradeResult(
+                signal_id=uuid.uuid4(),
+                venue="paper",
+                symbol="ETHUSD",
+                side="long",
+                intended_entry=Decimal("100"),
+                actual_entry=Decimal("100"),
+                exit_price=Decimal("110"),
+                exit_reason="tp_hit",
+                size_requested=Decimal("2"),
+                size_filled=Decimal("2"),
+                gross_pnl=Decimal("20"),
+                fees=Decimal("0"),
+                funding=Decimal("0"),
+                net_pnl=Decimal("20"),
+                signal_r=Decimal("1"),
+                realized_r=Decimal("1"),
+                entry_slippage_bps=Decimal("0"),
+                closed_at=datetime(2026, 11, 19, 8, tzinfo=timezone.utc),
+            )
+        )
+        await session.commit()
+    stopped, orphan = (await (await client.get("/api/status")).json())["trades"]
+    assert stopped["id"] == str(sig.id)
+    assert float(stopped["initial_stop"]) == float(order.stop_loss_price)
+    assert float(stopped["take_profit"]) == float(order.take_profit_price)
+    assert float(stopped["contract_value"]) == float(order.contract_value)
+    assert stopped["opened_at"] == first_fill.replace(tzinfo=timezone.utc).isoformat() or (
+        stopped["opened_at"] == first_fill.isoformat()
+    )
+    assert stopped["gross_pnl"] == -48 and stopped["funding"] == -0.5
+    assert stopped["entry_slippage_bps"] == 1.5 and stopped["stop_mode"] == "fixed"
+    assert orphan["net_pnl"] == 20 and orphan["opened_at"] is None
+    assert orphan["initial_stop"] is None and orphan["take_profit"] is None
 
 
 def test_position_mark_is_latest_4h_close_in_venue_prices():

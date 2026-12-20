@@ -202,6 +202,11 @@ class RiskGovernor:
     # ------------------------------------------------------------------
     async def check(self, signal: Signal | None = None) -> tuple[bool, str | None]:
         if self._breakers:
+            # Blocking on a breaker is the governor working, not failing.  Without this
+            # the health gauge kept whatever it last held: 0 for the whole of a pause
+            # that was already on when the bot started, which paged "cannot evaluate
+            # limits" for a bot that was correctly holding entries back.
+            metrics.GOVERNOR_HEALTHY.set(1 if self._state_store_ok else 0)
             name, reason = next(iter(self._breakers.items()))
             return self._deny("circuit_breaker", f"circuit_breaker:{name}: {reason}")
 
@@ -252,17 +257,37 @@ class RiskGovernor:
         return True, None
 
     async def check_portfolio_drawdown(self) -> dict | None:
-        """Open/clear the ``portfolio_drawdown`` breaker from marked-to-market equity."""
+        """Open/clear the portfolio breakers from the marked-to-market account summary.
+
+        ``portfolio_drawdown``: equity is at or past the halt drawdown from its peak.
+        ``portfolio_loss_pause``: the cooling-off pause after a run of losing trades.
+        Whenever the summary says entries are not allowed, at least one of them is open;
+        a block with no recognisable cause is reported as the drawdown breaker.
+        """
         if self.portfolio_monitor is None:
             return None
         summary = await self.portfolio_monitor()
         if summary is None:
             return None
-        if not summary.get("entries_allowed", True):
+        blocked = not summary.get("entries_allowed", True)
+        limits = summary.get("limits") or {}
+        halt = limits.get("drawdown_halt")
+        drawdown = summary.get("drawdown_pct")
+        paused_until = summary.get("loss_pause_until")
+        past_halt = halt is not None and drawdown is not None and drawdown >= halt * 100 - 1e-4
+        if blocked and paused_until:
+            self.set_breaker(
+                "portfolio_loss_pause",
+                f"{summary.get('loss_streak')} losing trades in a row: "
+                f"no new entries until {paused_until}",
+            )
+        else:
+            self.clear_breaker("portfolio_loss_pause")
+        if blocked and (past_halt or not paused_until):
+            halt_text = "?" if halt is None else f"{halt * 100:.1f}"
             self.set_breaker(
                 "portfolio_drawdown",
-                f"drawdown {summary.get('drawdown_pct')}% >= halt "
-                f"{summary['limits']['drawdown_halt'] * 100:.1f}% of peak equity",
+                f"drawdown {drawdown}% >= halt {halt_text}% of peak equity",
             )
         else:
             self.clear_breaker("portfolio_drawdown")

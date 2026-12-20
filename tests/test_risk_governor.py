@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from signal_bot.core.clock import ManualClock
 from signal_bot.db.models import Base, RiskState, Signal
+from signal_bot.observability import metrics
 from signal_bot.risk.governor import RiskGovernor
 
 # Shared temp-file SQLite engine so multiple sessions see the same data.
@@ -448,6 +449,66 @@ async def test_portfolio_drawdown_breaker_opens_and_clears(governor):
     summary["entries_allowed"] = True
     await governor.check_portfolio_drawdown()
     assert "portfolio_drawdown" not in governor.breakers
+
+
+@pytest.mark.asyncio
+async def test_loss_pause_opens_its_own_breaker_not_the_drawdown_one(governor):
+    until = "2026-12-22T13:26:00+00:00"
+    summary = {
+        "entries_allowed": False,
+        "drawdown_pct": 4.52,
+        "loss_streak": 7,
+        "loss_pause_until": until,
+        "limits": {"drawdown_halt": 0.2},
+    }
+
+    async def monitor():
+        return summary
+
+    governor.portfolio_monitor = monitor
+    await governor.check_portfolio_drawdown()
+    assert set(governor.breakers) == {"portfolio_loss_pause"}
+    assert governor.breakers["portfolio_loss_pause"] == (
+        f"7 losing trades in a row: no new entries until {until}"
+    )
+    assert governor.gate_open()[0] is False
+
+    # a deep drawdown during the pause shows both causes
+    summary["drawdown_pct"] = 20.0
+    await governor.check_portfolio_drawdown()
+    assert set(governor.breakers) == {"portfolio_loss_pause", "portfolio_drawdown"}
+
+    # the pause ends but the drawdown still blocks
+    summary["loss_pause_until"] = None
+    await governor.check_portfolio_drawdown()
+    assert set(governor.breakers) == {"portfolio_drawdown"}
+
+    summary.update(entries_allowed=True, drawdown_pct=3.0)
+    await governor.check_portfolio_drawdown()
+    assert governor.breakers == {}
+
+
+@pytest.mark.asyncio
+async def test_an_open_breaker_does_not_read_as_an_unhealthy_governor(governor):
+    """A bot that starts inside a pause must not page "cannot evaluate limits"."""
+    metrics.GOVERNOR_HEALTHY.set(0)  # as at start-up, before any check
+    governor.set_breaker("portfolio_loss_pause", "7 losing trades in a row")
+    assert (await governor.check(None))[0] is False
+    assert metrics.GOVERNOR_HEALTHY._value.get() == 1
+    # a state store that really failed still reads unhealthy while the breaker is open
+    governor._state_store_ok = False
+    await governor.check(None)
+    assert metrics.GOVERNOR_HEALTHY._value.get() == 0
+
+
+@pytest.mark.asyncio
+async def test_a_block_with_no_known_cause_still_opens_a_breaker(governor):
+    async def monitor():
+        return {"entries_allowed": False}
+
+    governor.portfolio_monitor = monitor
+    await governor.check_portfolio_drawdown()
+    assert set(governor.breakers) == {"portfolio_drawdown"}
 
 
 # ---------------------------------------------------------------------------

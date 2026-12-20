@@ -129,6 +129,39 @@ public enum Clock {
     }
 
     public static func time(_ date: Date) -> String { format(date, "HH:mm") }
+
+    /// "December 2026", and a key that sorts: "2026-12".
+    public static func month(_ date: Date) -> (key: String, title: String) {
+        (format(date, "yyyy-MM"), format(date, "MMMM yyyy"))
+    }
+
+    /// How long something lasted: "45m", "9h 20m", "2d 4h", "12d".
+    public static func span(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite, seconds >= 0 else { return "—" }
+        let minutes = Int((seconds / 60).rounded())
+        if minutes < 60 { return "\(max(minutes, 1))m" }
+        let hours = minutes / 60
+        if hours < 24 {
+            let rest = minutes % 60
+            return rest == 0 ? "\(hours)h" : "\(hours)h \(rest)m"
+        }
+        let days = hours / 24
+        let rest = hours % 24
+        return days >= 10 || rest == 0 ? "\(days)d" : "\(days)d \(rest)h"
+    }
+
+    /// The same in words, for sentences: "45 minutes", "9 hours", "2 days 4 hours".
+    public static func spanWords(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite, seconds >= 0 else { return "an unknown time" }
+        func count(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+        let minutes = Int((seconds / 60).rounded())
+        if minutes < 60 { return count(max(minutes, 1), "minute") }
+        let hours = Int((seconds / 3600).rounded())
+        if hours < 24 { return count(hours, "hour") }
+        let days = hours / 24
+        let rest = hours % 24
+        return days >= 10 || rest == 0 ? count(days, "day") : "\(count(days, "day")) \(count(rest, "hour"))"
+    }
 }
 
 /// The time ranges the balance chart offers.
@@ -211,22 +244,15 @@ public enum Insights {
             .sorted { $0.coin < $1.coin }
     }
 
-    /// Closed trades of the chosen bot (nil: every bot), newest first.
-    public static func trades(_ overview: Overview, bot: Int?) -> [Trade] {
-        overview.allBots
-            .filter { bot == nil || $0.n == bot }
-            .flatMap(\.trades)
-            .sorted { ($0.closedAt ?? "") > ($1.closedAt ?? "") }
-    }
-
-    /// Bots not running normally plus firing alerts.
+    /// Bots not running normally plus firing alerts (the heartbeat is not a problem).
     public static func problemCount(_ overview: Overview) -> Int {
-        overview.allBots.filter { $0.health != .ok }.count + (overview.alerts?.count ?? 0)
+        overview.allBots.filter { $0.health != .ok }.count + overview.problems.count
     }
 
-    public struct AuditRow: Sendable {
+    public struct AuditRow: Sendable, Identifiable {
         public var bot: String
         public var entry: AuditEntry
+        public var id: String { "\(bot)|\(entry.at ?? "")|\(entry.action ?? "")" }
     }
 
     /// Everyone's stops and restarts, newest first.

@@ -143,27 +143,85 @@ def open_positions(snapshot: dict) -> list[dict]:
                 "protective": p.get("protective"),
                 "stop_updated_at": p.get("stop_updated_at"),
                 "time_stop_at": p.get("time_stop_at"),
+                "opened_at": p.get("opened_at"),
             }
         )
     return sorted(out, key=lambda x: x["symbol"])
 
 
 # ---------------------------------------------------------------------- trades
+EXIT_WORDS = {
+    "sl_hit": "stop loss hit",
+    "sl": "stop loss hit",
+    "trail_hit": "trailing stop hit",
+    "trail": "trailing stop hit",
+    "tp_hit": "target reached",
+    "tp": "target reached",
+    "time_stop": "time limit reached",
+    "manual_close": "closed by hand",
+    "liquidation": "liquidated",
+}
+# how each exit counts in the app: the plan worked, the plan was stopped, or neither
+EXIT_KINDS = {
+    "tp_hit": "target",
+    "tp": "target",
+    "sl_hit": "stop",
+    "sl": "stop",
+    "trail_hit": "trail",
+    "trail": "trail",
+    "time_stop": "time",
+    "manual_close": "manual",
+    "liquidation": "liquidation",
+}
+
+
 def closed_trades(snapshot: dict) -> list[dict]:
+    """Closed trades, newest first, each with the plan it was opened with when known."""
     out = []
     for t in _list(snapshot.get("trades")):
         side = str(t.get("side") or "").lower()
+        sign = 1 if side in ("buy", "long") else -1
+        entry, exit_ = _f(t.get("entry")), _f(t.get("exit"))
+        initial_stop = _f(t.get("initial_stop"))
+        size = _f(t.get("size"))
+        units = None if size is None else size * (_f(t.get("contract_value"), 1.0) or 1.0)
+        opened, closed = _ts(t.get("opened_at")), _ts(t.get("closed_at"))
+        reason = str(t.get("exit_reason") or "")
+        intended = _f(t.get("intended_entry"))
         out.append(
             {
+                "id": t.get("id"),
                 "symbol": str(t.get("symbol") or ""),
-                "side": "Long" if side in ("buy", "long") else "Short",
-                "entry": _f(t.get("entry")),
-                "exit": _f(t.get("exit")),
-                "why": str(t.get("exit_reason") or "").replace("_", " "),
+                "side": "Long" if sign > 0 else "Short",
+                "entry": entry,
+                "exit": exit_,
+                "why": EXIT_WORDS.get(reason, reason.replace("_", " ")),
+                "exit_kind": EXIT_KINDS.get(reason, "other"),
                 "pnl": _f(t.get("net_pnl"), 0.0),
                 "fees": _f(t.get("fees"), 0.0),
                 "r": _f(t.get("realized_r")),
                 "closed_at": t.get("closed_at"),
+                "opened_at": t.get("opened_at"),
+                "held_seconds": None
+                if not opened or not closed
+                else max(0, int((closed - opened).total_seconds())),
+                "units": units,
+                "initial_stop": initial_stop,
+                "final_stop": _f(t.get("final_stop")),
+                "target": _f(t.get("take_profit")),
+                "stop_mode": t.get("stop_mode"),
+                "time_stop_at": t.get("time_stop_at"),
+                "gross": _f(t.get("gross_pnl")),
+                "funding": _f(t.get("funding")),
+                # money put at risk: entry to the first stop, on the whole size
+                "risk": None
+                if not entry or not initial_stop or not units
+                else abs(entry - initial_stop) * units,
+                "pct": None if not entry or not exit_ else (exit_ / entry - 1) * 100 * sign,
+                # what a worse fill than planned cost (negative = it cost money)
+                "slippage": None
+                if not entry or not intended or not units
+                else (intended - entry) * units * sign,
             }
         )
     return out  # newest first, as the bot sends them
@@ -263,13 +321,79 @@ def bot_state(snapshot: dict) -> dict:
     if overall == "failed":
         return {"state": "failed", "text": "Not working"}
     if risk.get("circuit_breakers"):
-        names = ", ".join(sorted(risk["circuit_breakers"]))
-        return {"state": "halted", "text": "Paused by a safety check", "reason": names}
+        return _breaker_state(risk["circuit_breakers"], snapshot.get("portfolio"))
     if overall == "halted":
         return {"state": "halted", "text": "Not taking new trades", "reason": blocking or None}
     if overall == "degraded":
         return {"state": "degraded", "text": "Has a problem"}
     return {"state": "running", "text": "Running"}
+
+
+def _when_ist(value: Any) -> str | None:
+    dt = _ts(value)
+    if dt is None:
+        return None
+    local = dt.astimezone(IST)
+    return f"{local.day} {local:%b}, {local:%H:%M} IST"
+
+
+BREAKER_WORDS = {
+    "exchange_stream": "It lost its live connection to the exchange.",
+    "exchange_auth": "The exchange refused the bot's sign-in.",
+    "task_crashed": "A part of the bot crashed and it is shutting down.",
+}
+
+
+def _breaker_state(breakers: Any, portfolio: Any) -> dict:
+    """Say in plain words why a safety check is holding new trades back."""
+    names = sorted(breakers) if isinstance(breakers, (dict, list)) else [str(breakers)]
+    pf = portfolio if isinstance(portfolio, dict) else {}
+    lim = pf.get("limits") if isinstance(pf.get("limits"), dict) else {}
+    paused_until = pf.get("loss_pause_until")
+    drawdown, halt = _f(pf.get("drawdown_pct")), _f(lim.get("drawdown_halt"))
+    past_halt = drawdown is not None and halt is not None and drawdown >= halt * 100 - 1e-4
+    # bots from before the pause had its own breaker report it as the drawdown one
+    on_pause = "portfolio_loss_pause" in names or (
+        "portfolio_drawdown" in names and paused_until and not past_halt
+    )
+    text, until, lines = "Paused by a safety check", None, []
+    for name in names:
+        if name == "portfolio_loss_pause" or (name == "portfolio_drawdown" and not past_halt):
+            if not on_pause:
+                lines.append("The account limits are holding new trades back.")
+            continue
+        if name == "portfolio_drawdown":
+            lines.append(
+                f"The balance is {drawdown:.1f}% below its highest point (limit "
+                f"{halt * 100:.0f}%). No new trades until it recovers."
+            )
+        elif name.startswith("orphan_position:"):
+            lines.append(
+                f"There is a {name.split(':', 1)[1]} position on the exchange that the bot "
+                "did not open."
+            )
+        elif name.startswith("unresolved_order:"):
+            lines.append("The result of one order is still unknown.")
+        else:
+            lines.append(BREAKER_WORDS.get(name, name.replace("_", " ").capitalize() + "."))
+    if on_pause:
+        streak = pf.get("loss_streak")
+        text = f"Paused after {streak} losses in a row" if streak else "Paused after a losing run"
+        until = paused_until
+        when = _when_ist(paused_until)
+        lines.insert(
+            0,
+            f"It takes new trades again on {when}."
+            if when
+            else "It takes new trades again when the pause ends.",
+        )
+    return {
+        "state": "halted",
+        "text": text,
+        "reason": " ".join(lines),
+        "until": until,
+        "checks": names,
+    }
 
 
 def components(snapshot: dict) -> list[dict]:
@@ -385,19 +509,30 @@ def bot_view(
     }
 
 
-def alert_rows(raw: Any) -> list[dict]:
-    """Firing alerts from Alertmanager's ``/api/v2/alerts``."""
+def alert_rows(raw: Any, bots: list[BotConfig] | None = None) -> list[dict]:
+    """Firing alerts from Alertmanager's ``/api/v2/alerts``.
+
+    ``bot`` is the bot's own name when the alert's instance is one of *bots*.  The
+    always-firing heartbeat (severity ``none``) is marked so the app doesn't count it
+    as a problem.
+    """
+    by_host = {b.url.split("://", 1)[-1].rstrip("/"): b for b in bots or []}
     out = []
     for a in raw if isinstance(raw, list) else []:
         if (a.get("status") or {}).get("state") not in (None, "active"):
             continue
         labels, ann = a.get("labels") or {}, a.get("annotations") or {}
+        source = labels.get("bot") or labels.get("instance")
+        known = by_host.get(str(source or ""))
         out.append(
             {
                 "name": labels.get("alertname"),
-                "bot": labels.get("bot") or labels.get("instance"),
+                "bot": known.name if known else source,
+                "bot_n": known.number if known else None,
                 "severity": labels.get("severity"),
+                "heartbeat": labels.get("severity") == "none",
                 "summary": ann.get("summary") or ann.get("description") or labels.get("alertname"),
+                "action": ann.get("action"),
                 "since": a.get("startsAt"),
             }
         )

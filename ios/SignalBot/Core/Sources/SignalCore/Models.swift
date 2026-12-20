@@ -18,6 +18,9 @@ public struct Overview: Decodable, Sendable {
 
     public var rate: Double { usdInr ?? 85 }
     public var allBots: [Bot] { bots ?? [] }
+    /// Alerts that mean something is wrong (the heartbeat left out).
+    public var problems: [Alert] { (alerts ?? []).filter { !$0.isHeartbeat } }
+    public var heartbeat: Alert? { (alerts ?? []).first { $0.isHeartbeat } }
     public var live: Bot? { allBots.first { $0.kind == "live" } }
     public func bot(_ n: Int) -> Bot? { allBots.first { $0.n == n } }
 }
@@ -25,8 +28,20 @@ public struct Overview: Decodable, Sendable {
 public struct BotState: Decodable, Sendable, Equatable {
     public var state: String?
     public var text: String?
+    /// A plain sentence saying why (the server writes it).
     public var reason: String?
     public var since: String?
+    /// When a pause ends by itself.
+    public var until: String?
+
+    /// The reason as a sentence. A server from before the reasons were written out
+    /// sends a check's name ("portfolio_drawdown"); that is turned into words.
+    public var sentence: String? {
+        guard let reason, !reason.isEmpty else { return nil }
+        if reason.contains(" ") { return reason }
+        let words = reason.replacingOccurrences(of: "_", with: " ")
+        return "Safety check: \(words)."
+    }
 }
 
 /// Which strategy a bot runs. Bots send a small table; a plain name is read too.
@@ -83,10 +98,21 @@ public struct Bot: Decodable, Sendable, Identifiable {
 
     public var id: Int { n }
     public var title: String { name ?? "Bot \(n)" }
+    /// The name without its bracketed note: "Live (Old H)" is "Live".
+    public var shortTitle: String { title.components(separatedBy: " (").first ?? title }
     public var isOnline: Bool { online ?? false }
     public var isLive: Bool { kind == "live" }
     public var stateName: String { state?.state ?? "offline" }
     public var stateText: String { state?.text ?? "Not reachable" }
+    /// The state in a word or two, for the narrow space of a list row.
+    public var stateShort: String {
+        switch stateName {
+        case "halted": return "Paused"
+        case "waiting": return "Waiting"
+        case "degraded": return "Problem"
+        default: return stateText
+        }
+    }
     public var positions: [Position] { open ?? [] }
     public var trades: [Trade] { closed ?? [] }
     public var points: [CurvePoint] {
@@ -143,11 +169,12 @@ public struct Position: Decodable, Sendable, Identifiable, Hashable {
     public var protective: String?
     public var stopUpdatedAt: String?
     public var timeStopAt: String?
+    public var openedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case id, symbol, side, units, entry, mark, stop, initialStop = "initial_stop", target, pnl, r, pct
         case value, risk, stopMode = "stop_mode", protected, protective
-        case stopUpdatedAt = "stop_updated_at", timeStopAt = "time_stop_at"
+        case stopUpdatedAt = "stop_updated_at", timeStopAt = "time_stop_at", openedAt = "opened_at"
     }
 
     public var coin: String { symbol ?? "—" }
@@ -161,25 +188,66 @@ public struct Position: Decodable, Sendable, Identifiable, Hashable {
     }
 }
 
-public struct Trade: Decodable, Sendable, Identifiable {
+/// A closed trade: its result, and the plan it was opened with when the bot recorded it.
+public struct Trade: Decodable, Sendable, Identifiable, Hashable {
+    public var tradeID: String?
     public var symbol: String?
     public var side: String?
     public var entry: Double?
     public var exit: Double?
+    /// Why it closed, in words: "stop loss hit", "target reached".
     public var why: String?
+    /// target, stop, trail, time, manual, liquidation or other.
+    public var exitKind: String?
     public var pnl: Double?
     public var fees: Double?
     public var r: Double?
     public var closedAt: String?
+    public var openedAt: String?
+    public var heldSeconds: Double?
+    public var units: Double?
+    public var initialStop: Double?
+    public var finalStop: Double?
+    public var target: Double?
+    public var stopMode: String?
+    public var gross: Double?
+    public var funding: Double?
+    /// Money put at risk: entry to the first stop on the whole size (1R).
+    public var risk: Double?
+    public var pct: Double?
+    /// What filling away from the planned entry price cost (negative) or saved.
+    public var slippage: Double?
 
     enum CodingKeys: String, CodingKey {
-        case symbol, side, entry, exit, why, pnl, fees, r, closedAt = "closed_at"
+        case tradeID = "id", symbol, side, entry, exit, why, exitKind = "exit_kind", pnl, fees, r
+        case closedAt = "closed_at", openedAt = "opened_at", heldSeconds = "held_seconds", units
+        case initialStop = "initial_stop", finalStop = "final_stop", target, stopMode = "stop_mode"
+        case gross, funding, risk, pct, slippage
     }
 
-    public var id: String { "\(symbol ?? "")|\(closedAt ?? "")|\(pnl ?? 0)" }
+    public var id: String { tradeID ?? "\(symbol ?? "")|\(closedAt ?? "")|\(pnl ?? 0)" }
     public var coin: String { symbol ?? "—" }
     public var isLong: Bool { (side ?? "Long") == "Long" }
     public var money: Double { pnl ?? 0 }
+    public var won: Bool { money > 0 }
+    /// The stop that was in force at the close (a trailed stop, else the first one).
+    public var lastStop: Double? { finalStop ?? initialStop }
+    public var stopMoved: Bool {
+        guard let a = initialStop, let b = finalStop else { return false }
+        return abs(a - b) > abs(a) * 1e-9
+    }
+
+    /// P&L if the whole size had closed at this price.
+    public func pnl(at price: Double?) -> Double? {
+        guard let price, let entry, let units else { return nil }
+        return (price - entry) * units * (isLong ? 1 : -1)
+    }
+
+    /// The same, in units of the money risked.
+    public func r(at price: Double?) -> Double? {
+        guard let money = pnl(at: price), let risk, risk > 0 else { return nil }
+        return money / risk
+    }
 }
 
 public struct Stats: Decodable, Sendable {
@@ -263,12 +331,24 @@ public struct AuditEntry: Decodable, Sendable {
     }
 }
 
-public struct Alert: Decodable, Sendable {
+public struct Alert: Decodable, Sendable, Identifiable {
+    public var id: String { "\(name ?? "")|\(bot ?? "")|\(since ?? "")" }
     public var name: String?
     public var bot: String?
+    public var botN: Int?
     public var severity: String?
     public var summary: String?
+    /// What to do about it, from the alert rule.
+    public var action: String?
     public var since: String?
+    public var heartbeat: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case name, bot, botN = "bot_n", severity, summary, action, since, heartbeat
+    }
+
+    /// The always-on "alerting is alive" signal: proof the alerts work, not a problem.
+    public var isHeartbeat: Bool { heartbeat ?? (severity == "none") }
 }
 
 public struct Candle: Sendable, Equatable {

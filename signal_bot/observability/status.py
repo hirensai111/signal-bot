@@ -12,15 +12,42 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from signal_bot.db.models import OperatorAudit, Order, TradeResult
+from signal_bot.db.models import Fill, OperatorAudit, Order, TradeResult
 
 logger = logging.getLogger(__name__)
 
 
 def _iso(value):
     return value.isoformat() if isinstance(value, datetime) else value
+
+
+def _text(value):
+    return None if value is None else str(value)
+
+
+def _trade_plan(order, opened: dict) -> dict[str, Any]:
+    """What a closed trade was opened with (venue prices), from its order."""
+    if order is None:
+        return {
+            "opened_at": None,
+            "initial_stop": None,
+            "final_stop": None,
+            "take_profit": None,
+            "contract_value": None,
+            "stop_mode": None,
+            "time_stop_at": None,
+        }
+    return {
+        "opened_at": _iso(opened.get(order.id) or order.submitted_at or order.created_at),
+        "initial_stop": _text(order.stop_loss_price),
+        "final_stop": _text(order.current_stop_price),
+        "take_profit": _text(order.take_profit_price),
+        "contract_value": str(order.contract_value or 1),
+        "stop_mode": {"stepped": "trailing", "native": "trailing"}.get(order.trail_mode, "fixed"),
+        "time_stop_at": _iso(order.time_stop_at),
+    }
 
 
 @dataclass
@@ -168,14 +195,21 @@ class StatusService:
 
         500 covers the whole forward test (a few trades a week), so the control room
         shows every earlier closed trade and a complete closed-trade P&L curve.
+
+        Each trade also carries the plan it was opened with (stops, target, when it
+        opened), read from its order.  Those are extras: if they can't be read the
+        trades are still listed, with the extras empty.
         """
         try:
             async with self.session_factory() as session:
                 rows = await session.execute(
                     select(TradeResult).order_by(TradeResult.closed_at.desc()).limit(limit)
                 )
+                results = list(rows.scalars())
+                orders, opened = await self._trade_orders(session, results)
                 return [
                     {
+                        "id": str(t.signal_id),
                         "symbol": t.symbol,
                         "side": t.side,
                         "entry": str(t.actual_entry),
@@ -186,11 +220,38 @@ class StatusService:
                         "fees": float(t.fees),
                         "realized_r": float(t.realized_r),
                         "closed_at": _iso(t.closed_at),
+                        "gross_pnl": float(t.gross_pnl),
+                        "funding": float(t.funding),
+                        "intended_entry": str(t.intended_entry),
+                        "entry_slippage_bps": float(t.entry_slippage_bps),
+                        **_trade_plan(orders.get(t.signal_id), opened),
                     }
-                    for t in rows.scalars()
+                    for t in results
                 ]
         except Exception as exc:
             return {"error": str(exc)}
+
+    async def _trade_orders(self, session, results: list) -> tuple[dict, dict]:
+        """Each closed trade's order, and when that order first filled."""
+        ids = [t.signal_id for t in results]
+        if not ids:
+            return {}, {}
+        try:
+            found = await session.execute(select(Order).where(Order.signal_id.in_(ids)))
+            orders = {o.signal_id: o for o in found.scalars()}
+            opened: dict = {}
+            if orders:
+                fills = await session.execute(
+                    select(Fill.order_id, func.min(Fill.occurred_at))
+                    .where(Fill.order_id.in_([o.id for o in orders.values()]))
+                    .where(Fill.purpose == "entry")
+                    .group_by(Fill.order_id)
+                )
+                opened = {order_id: at for order_id, at in fills.all()}
+            return orders, opened
+        except Exception:
+            logger.exception("Closed trades: the orders' plan could not be read")
+            return {}, {}
 
     def _mark(self, order) -> float | None:
         """Latest completed 4h close for the order's symbol, in the venue's price terms.
@@ -256,6 +317,7 @@ class StatusService:
                     "stop_updated_at": _iso(o.stop_updated_at),
                     "time_stop_at": _iso(o.time_stop_at),
                     "protective": o.protective_status,
+                    "opened_at": _iso(o.submitted_at or o.created_at),
                 }
             )
         return out

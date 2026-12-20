@@ -75,22 +75,60 @@ def _curve(start: float, end: float, days: int, seed: int, now: datetime) -> lis
     return out
 
 
+# rough prices, only so the sample trades have sensible entries, stops and targets
+PRICES = {
+    "XRPUSD": 2.31,
+    "DOGEUSD": 0.318,
+    "BTCUSD": 97200.0,
+    "ADAUSD": 0.94,
+    "LINKUSD": 22.9,
+    "AVAXUSD": 39.4,
+    "ETHUSD": 3490.0,
+    "BNBUSD": 688.0,
+    "LTCUSD": 104.0,
+}
+
+
 def _trades(seed: int, scale: float, now: datetime) -> list[dict]:
+    """Closed trades as a bot reports them: the result plus the plan it opened with."""
     rng = random.Random(seed)
     out = []
     for i, coin in enumerate(COINS):
         win = i % 2 == 0
         r = 1.5 if win else -1.0
         risk = scale * (0.9 + rng.random() * 0.3)
+        side = "sell" if coin == "ADAUSD" else "buy"
+        sign = 1 if side == "buy" else -1
+        entry = PRICES[coin] * (1 + rng.uniform(-0.03, 0.03))
+        gap = entry * 0.035
+        stop, target = entry - sign * gap, entry + sign * gap * 1.5
+        closed = now - timedelta(hours=6 + i * 30)
+        fees = round(0.05 * scale, 2)
+        net = round(r * risk - fees, 2)
         out.append(
             {
+                "id": f"demo-{seed}-{i}",
                 "symbol": coin,
-                "side": "sell" if coin == "ADAUSD" else "buy",
-                "exit_reason": "take_profit" if win else "stop_loss",
-                "net_pnl": round(r * risk - 0.05 * scale, 2),
-                "fees": round(0.05 * scale, 2),
+                "side": side,
+                "entry": f"{entry:.6g}",
+                "exit": f"{target if win else stop:.6g}",
+                "exit_reason": "tp_hit" if win else "sl_hit",
+                "size": f"{risk / gap:.6g}",
+                "contract_value": "1",
+                "net_pnl": net,
+                "fees": fees,
+                "gross_pnl": round(net + fees + 0.02 * scale, 2),
+                "funding": round(-0.02 * scale, 2),
                 "realized_r": r,
-                "closed_at": (now - timedelta(hours=6 + i * 30)).isoformat(),
+                "intended_entry": f"{entry * (1 - sign * 0.0004):.6g}",
+                "entry_slippage_bps": 4.0,
+                "initial_stop": f"{stop:.6g}",
+                "final_stop": None,
+                "take_profit": f"{target:.6g}",
+                "stop_mode": "fixed",
+                "time_stop_at": None,
+                "opened_at": (closed - timedelta(hours=8 + (i * 13) % 60)).isoformat(),
+                "closed_at": closed.isoformat(),
             }
         )
     return out
@@ -110,6 +148,7 @@ def _pos(coid, symbol, side, size, cv, entry, mark, stop, target) -> dict:
         "take_profit": str(target),
         "stop_mode": "fixed",
         "protective": "verified",
+        "opened_at": (datetime.now(timezone.utc) - timedelta(hours=19)).isoformat(),
     }
 
 
@@ -247,19 +286,21 @@ async def fake_bots(now: datetime) -> web.AppRunner:
         return web.json_response({"ok": True})
 
     async def candles(request):
+        """Made-up candles for the asked window, like Delta's ``/v2/history/candles``."""
         sym = request.query.get("symbol", "SOLUSD")
-        base = {"SOLUSD": 188.5, "ETHUSD": 3530, "LINKUSD": 22.1, "BTCUSD": 97000}.get(sym, 100)
-        rng = random.Random(sym)
-        end = int(now.timestamp()) // 14400 * 14400
+        steps = {"15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
+        step = steps.get(request.query.get("resolution", "4h"), 14400)
+        base = {"SOLUSD": 188.5, **PRICES}.get(sym, 100)
+        end = int(request.query.get("end", now.timestamp())) // step * step
+        start = int(request.query.get("start", end - 59 * step)) // step * step
+        rng = random.Random(f"{sym}{step}")
         rows, price = [], base
-        for i in range(60):
+        for t in range(start, end + 1, step):
             o = price
-            price = o * (1 + rng.gauss(0.0006, 0.006))
+            price = o * (1 + rng.gauss(0.0002, 0.004))
             hi = max(o, price) * (1 + rng.random() * 0.003)
             lo = min(o, price) * (1 - rng.random() * 0.003)
-            rows.append(
-                {"time": end - (59 - i) * 14400, "open": o, "high": hi, "low": lo, "close": price}
-            )
+            rows.append({"time": t, "open": o, "high": hi, "low": lo, "close": price})
         return web.json_response({"result": rows})
 
     app = web.Application()

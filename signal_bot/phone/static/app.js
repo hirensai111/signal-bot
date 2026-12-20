@@ -212,7 +212,7 @@ const factM = (label, v, o = {}) => fact(label, M(v, { end: true, ...o }));
 // ------------------------------------------------------------------ screens
 function screenHome() {
   const live = liveBot();
-  const problems = bots().filter((b) => stateKind(b) !== "ok").length + ((S.data && S.data.alerts) || []).length;
+  const problems = bots().filter((b) => stateKind(b) !== "ok").length + ((S.data && S.data.alerts) || []).filter((a) => !a.heartbeat).length;
   const head = problems
     ? `<a class="issues wn" href="#/health">${icon("warn")}${problems} ${problems === 1 ? "issue" : "issues"}</a>`
     : `<a class="issues up" href="#/health">${icon("ok")}All OK</a>`;
@@ -388,9 +388,9 @@ function screenBot(n) {
 function screenHealth() {
   const bad = bots().filter((b) => stateKind(b) !== "ok");
   const alerts = S.data.alerts;
-  const firing = alerts || [];
+  const firing = (alerts || []).filter((a) => !a.heartbeat); // the heartbeat is proof alerting works, not a problem
   const banner = bad.length || firing.length
-    ? `<div class="banner">${icon("warn")}<div><b>${bad.length ? `${bad.length} ${bad.length === 1 ? "bot needs" : "bots need"} a look` : `${firing.length} alert${firing.length === 1 ? "" : "s"} firing`}</b><span>${bad.map((b) => `${esc(b.name)}: ${esc(b.state.text)}${b.state.reason ? " (" + esc(b.state.reason) + ")" : ""}.`).join(" ") || "See the alerts below."} Open trades keep their stops on the exchange.</span></div></div>`
+    ? `<div class="banner">${icon("warn")}<div><b>${bad.length ? `${bad.length} ${bad.length === 1 ? "bot needs" : "bots need"} a look` : `${firing.length} alert${firing.length === 1 ? "" : "s"} firing`}</b><span>${bad.map((b) => `${esc(b.name)}: ${esc(b.state.text)}.${b.state.reason ? " " + esc(b.state.reason) : ""}`).join(" ") || "See the alerts below."} Open trades keep their stops on the exchange.</span></div></div>`
     : `<div class="banner info">${icon("ok")}<div><b>Everything is working</b><span>Every bot is answering and every check passes.</span></div></div>`;
   const rows = bots().map((b) => {
     const comps = b.components || [];
