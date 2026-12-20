@@ -40,7 +40,14 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def _strategy() -> dict:
-    with open(settings.strategy_config, "rb") as fh:
+    """The strategy document, found the way the bot finds it.
+
+    In the Docker image the working directory is not the repository and the TOMLs ship
+    inside the installed package, so the configured path is resolved as main does.
+    """
+    from signal_bot.main import resolve_strategy_config
+
+    with resolve_strategy_config(settings.strategy_config).open("rb") as fh:
         return tomllib.load(fh)
 
 

@@ -104,3 +104,19 @@ def test_leftover_operator_settings_that_tighten_the_rules_are_called_out(
     assert "positions 2 instead of 6" in check.detail
     assert "kill switch after losses in a row 5 instead of 15" in check.detail
     assert "base risk 0.50% instead of 1.00%" in check.detail
+
+
+def test_the_strategy_file_is_found_from_any_working_directory(
+    live_settings, tmp_path, monkeypatch
+):
+    """In the container the check runs outside the repository (seen on the server, 20 Dec)."""
+    monkeypatch.chdir(tmp_path)
+    doc = live_check._strategy()
+    assert doc["name"] == "trend_portfolio_tp15_pause_h"
+    assert live_check.check_limits(doc).status == "PASS"
+
+    monkeypatch.setattr(
+        live_settings, "strategy_config", "signal_bot/research/strategies/nope.toml"
+    )
+    with pytest.raises(OSError):
+        live_check._strategy()
