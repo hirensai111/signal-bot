@@ -35,6 +35,10 @@ strategy at 1%, replacing the +1.5R bot.
   Grafana. The main, third and Binance demo bots are unchanged. Deployed on 7 Dec 2026.
 - **`trend_portfolio_tp15_pause_h`** skips breakouts under 0.32 ATR
   (`min_breakout_strength = 0.32`) instead of taking them at the 0.5% floor (8 Dec 2026).
+- **`trend_portfolio_tp15_pause_h`** takes breakouts under 0.32 ATR again at the 0.5% floor
+  (`min_breakout_strength = 0`, 20 Dec 2026): year by year on $1,500 at 1%, the skip won
+  2023 and 2025 and lost 2024 and 2026, and 2026 is the only year its cut-off was not read
+  from. Rule 12 stays in the code, off by default.
 
 ### Docs
 - **docs/research.md:** the December research (entry indicators, soft sizing, the

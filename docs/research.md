@@ -682,6 +682,21 @@ config and $10,000, Jan 2021 to Nov 2026 (`scripts/research_idea_h_skip_weak.py`
   portfolio rule 12. With the finer-candle exit rule below, the config gives +912.0% on the
   11 coins and +0.8% (halted) on Group A from $10,000, Jan 2021 to Nov 2026, the same trades
   as the variant above. Only the forward test can judge it.
+* **Reverted on 20 December 2026** (owner's decision): `min_breakout_strength = 0` again, so
+  weak breakouts are taken at the 0.5% floor. Each calendar year on a fresh $1,500 at 1%
+  with every rule doubled (Binance specs, finer-candle exits, 2026 to 18 Dec):
+
+  | Year | Idea H | Skip under 0.32 ATR | Skip minus idea H |
+  |---|---|---|---|
+  | 2023 | +$679 (+45.3%), worst -15.2% | +$828 (+55.2%), worst -13.3% | +$149 |
+  | 2024 | +$594 (+39.6%), worst -20.3% | +$512 (+34.1%), worst -21.1% | -$82 |
+  | 2025 | +$810 (+54.0%), worst -14.5% | +$1,196 (+79.7%), worst -16.9% | +$386 |
+  | 2026 | +$650 (+43.3%), worst -28.5% | +$485 (+32.4%), worst -27.7% | -$165 |
+
+  The skip won two years and lost two, and most of its lead is 2025. 2026 is the only year
+  the 0.32 cut-off was not read from, and there it lost. Idea H's sizing itself made money
+  in every year on both Binance and Delta India costs (Delta fees plus 18% GST and Delta
+  contract sizes kept about 96% of the P&L). Rule 12 stays in the code, off by default.
 
 **Binance contract specs instead of Delta (8 December 2026).** The bots will trade on Binance
 only, so the portfolio configs now take contract sizes, position limits and listing dates

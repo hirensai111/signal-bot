@@ -254,7 +254,9 @@ def test_idea_h_config_doubles_the_third_bot_and_adds_only_the_sizing_rules():
         "min_breakout_strength",
     }
     assert h["portfolio"]["soft_sizing"] is True and h["portfolio"]["share_open_risk"] is True
-    assert h["portfolio"]["min_breakout_strength"] == h["portfolio"]["soft_strength_low"] == 0.32
+    # weak breakouts are taken at the soft-sizing floor, not skipped (skip reverted 20 Dec 2026)
+    assert h["portfolio"]["min_breakout_strength"] == 0.0
+    assert h["portfolio"]["soft_strength_low"] == 0.32
     assert h["params"] == base["params"] and h["universe"] == base["universe"]
     assert h["costs"] == base["costs"] and h["signal_config"] == base["signal_config"]
     assert h["sizing"]["initial_equity"] == 5000.0
