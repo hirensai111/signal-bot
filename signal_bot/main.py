@@ -411,6 +411,12 @@ async def main() -> None:
             mode = EXEC_MODE.PAPER
 
         governor = RiskGovernor(AsyncSessionLocal, exchange=adapter, telegram=telegram, bus=bus)
+        governor.entries_not_before = settings.entries_not_before_at()
+        if governor.scheduled_start_pending() is not None:
+            logger.warning(
+                "Scheduled start: no new entries before %s (ENTRIES_NOT_BEFORE)",
+                governor.entries_not_before.isoformat(),
+            )
         store = OrderStore(AsyncSessionLocal, bus)
         signal_queue: asyncio.Queue = asyncio.Queue()
         engine = ExecutionEngine(

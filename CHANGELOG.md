@@ -6,6 +6,23 @@ The second paper bot's slot now forward-tests "idea H" risk sizing on the third 
 strategy at 1%, replacing the +1.5R bot.
 
 ### Added
+- **Live bot on Delta Exchange India** (`bot-live`, compose profile `live`): Old H
+  (`trend_portfolio_tp15_pause_h.toml`) with real orders on Delta India production, its own
+  database (`signal_bot_live`), state volume, control room (8084), Grafana entry, backups
+  and alert label. It needs its own key (`DELTA_LIVE_API_KEY` / `_SECRET`) and
+  `DELTA_LIVE_ACKNOWLEDGED=true`; nothing else can trade live on Delta.
+- **Scheduled start** (`ENTRIES_NOT_BEFORE`, ISO 8601 with a UTC offset): the bot runs,
+  signs in and reconciles but refuses new entries until that moment, then opens on its
+  own. The control room shows WAITING TO START. The live bot defaults to
+  2026-12-31T18:30:00+00:00 (1 Jan 2027 00:00 IST).
+- **Live readiness check** (`python -m signal_bot.ops.live_check`, read-only): key and
+  wallet, the 11 coins, a clean account, the private socket, the scheduled start, and
+  whether leftover operator settings tighten the researched rules.
+- **`scripts/delta_adapter_path_check.py`:** a guarded testnet check that sends one order
+  through the bot's own Delta order code and watches the stop and take-profit.
+- **Delta testnet execution verification** (merged from the November branch): guarded
+  fill, stop-loss, take-profit and restart probes with their evidence, and the fixes
+  they led to.
 - **Minimum breakout strength** (portfolio rule 12, off by default): with
   `min_breakout_strength`, candidates that broke out by less than that many ATR are refused
   (`weak_breakout`) before slots and open-risk sharing are worked out.
@@ -24,6 +41,13 @@ strategy at 1%, replacing the +1.5R bot.
   holdout +35.2% on $10,000).
 - **`deploy/reset-paper-tp.sh`:** one-time switch of the `bot-tp` slot. Saves the old
   database and paper checkpoint, empties both, and starts a fresh $5,000 account.
+
+### Fixed
+- **Delta rejected every entry the bot would have sent.** The order type went out as
+  `limit_ioc`; Delta accepts only `limit_order` and `market_order`. It is now sent as
+  `limit_order` with `time_in_force: ioc`. Found and confirmed fixed on Delta's testnet
+  (20 Dec 2026); the paper bots simulate fills and never used this path.
+- **Delta positions report their take-profit order**, not only the stop.
 
 ### Changed
 - **Research configs use Binance specs:** every `trend_portfolio*.toml` takes contract sizes,

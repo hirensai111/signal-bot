@@ -13,6 +13,7 @@ import pytest_asyncio
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from signal_bot.core.clock import ManualClock
 from signal_bot.db.models import Base, RiskState, Signal
 from signal_bot.risk.governor import RiskGovernor
 
@@ -447,3 +448,113 @@ async def test_portfolio_drawdown_breaker_opens_and_clears(governor):
     summary["entries_allowed"] = True
     await governor.check_portfolio_drawdown()
     assert "portfolio_drawdown" not in governor.breakers
+
+
+# ---------------------------------------------------------------------------
+# scheduled start (ENTRIES_NOT_BEFORE)
+# ---------------------------------------------------------------------------
+
+START = datetime(2026, 12, 31, 18, 30, tzinfo=timezone.utc)  # 1 Jan 2027, 00:00 IST
+
+
+def _waiting_governor(now: datetime) -> tuple[RiskGovernor, ManualClock]:
+    clock = ManualClock(now)
+    g = RiskGovernor(
+        session_factory=_TestSessionLocal,
+        telegram=None,
+        daily_loss_limit_r=-3.0,
+        max_trades_per_day=10,
+        max_concurrent_positions=3,
+        max_consecutive_losses=5,
+        min_balance_usdt=50.0,
+        clock=clock,
+    )
+    g.entries_not_before = START
+    return g, clock
+
+
+@pytest.mark.asyncio
+async def test_scheduled_start_refuses_entries_until_the_time_then_opens(db_session):
+    await _seed_risk_state(db_session)
+    g, clock = _waiting_governor(START - timedelta(days=3))
+    signal = await _seed_signal(db_session, status="pending")
+
+    allowed, reason = await g.check(signal)
+    assert not allowed and reason == "scheduled_start: entries open at 2026-12-31 18:30 UTC"
+    assert g.gate_open() == (False, reason)  # the last-moment gate agrees
+    status = await g.get_status()
+    assert status["entries_not_before"] == START.isoformat()
+    assert status["blocking_reason"] == reason
+
+    clock.set(START - timedelta(seconds=1))
+    assert not (await g.check(signal))[0]
+
+    clock.set(START)  # the moment itself is open
+    assert await g.check(signal) == (True, None)
+    assert g.gate_open() == (True, None)
+    assert (await g.get_status())["entries_not_before"] is None
+    assert g.cached_status()["entries_not_before"] is None
+
+
+@pytest.mark.asyncio
+async def test_real_problems_show_as_themselves_while_waiting_to_start(db_session):
+    await _seed_risk_state(db_session)
+    g, _clock = _waiting_governor(START - timedelta(hours=1))
+
+    g.set_breaker("exchange_auth", "key rejected")
+    assert "exchange_auth" in (await g.check(None))[1]
+    g.clear_breaker("exchange_auth")
+
+    exchange = MagicMock()
+    exchange.available_balance = AsyncMock(return_value=Decimal("10.0"))
+    g.exchange = exchange
+    assert "min_balance_usdt" in (await g.check(None))[1]
+
+    exchange.available_balance = AsyncMock(return_value=Decimal("1400.0"))
+    g._balance_cache = None
+    assert (await g.check(None))[1].startswith("scheduled_start")
+
+
+@pytest.mark.asyncio
+async def test_no_scheduled_start_means_no_waiting(governor, db_session):
+    await _seed_risk_state(db_session)
+    assert governor.entries_not_before is None
+    assert governor.scheduled_start_pending() is None
+    assert await governor.check(None) == (True, None)
+    assert (await governor.get_status())["entries_not_before"] is None
+
+
+@pytest.mark.asyncio
+async def test_periodic_loop_does_not_alert_while_waiting_and_announces_the_start(db_session):
+    await _seed_risk_state(db_session)
+    g, clock = _waiting_governor(START - timedelta(minutes=5))
+    g.telegram = MagicMock()
+    g._send_alert = AsyncMock()
+    g.check_interval = 0
+
+    async def one_pass():
+        g._running = True
+        calls = 0
+        real_check = g.check
+
+        async def check_once(signal=None):
+            nonlocal calls
+            calls += 1
+            if calls >= 1:
+                g._running = False
+            return await real_check(signal)
+
+        g.check = check_once
+        await g._periodic_check_loop()
+        g.check = real_check
+
+    await one_pass()
+    g._send_alert.assert_not_awaited()  # waiting is not a failure
+
+    clock.set(START + timedelta(seconds=30))
+    await one_pass()
+    g._send_alert.assert_awaited_once()
+    assert "Scheduled start reached" in g._send_alert.await_args.args[0]
+
+    await one_pass()  # said once only
+    g._send_alert.assert_awaited_once()

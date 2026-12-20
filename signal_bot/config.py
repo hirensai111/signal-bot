@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+from datetime import datetime, timezone
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -92,6 +93,10 @@ class Settings(BaseSettings):
     live_trading_acknowledged: bool = False
     # Deployment lock: a paper-only deployment refuses to start with EXEC_MODE=live.
     paper_only: bool = False
+    # Scheduled start: no new entries before this moment (ISO 8601 with a UTC offset, for
+    # example 2026-12-31T18:30:00+00:00).  The bot runs, connects and reconciles as usual
+    # and opens entries on its own once the time has passed.  Empty = no waiting.
+    entries_not_before: str = ""
     order_type: str = "limit_ioc"
     # How far past the best price an IOC entry may fill (basis points).  0 = one tick.
     entry_limit_slippage_bps: float = 10.0
@@ -159,9 +164,30 @@ class Settings(BaseSettings):
         blob = json.dumps(self.public_dict(), sort_keys=True, default=str)
         return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
+    def entries_not_before_at(self) -> datetime | None:
+        """The scheduled start as an aware UTC datetime, or None when not set.
+
+        Raises ValueError for a value that is not ISO 8601 or carries no UTC offset: a
+        start time read in the wrong time zone would open trading hours early or late.
+        """
+        raw = self.entries_not_before.strip()
+        if not raw:
+            return None
+        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if at.tzinfo is None:
+            raise ValueError("no UTC offset")
+        return at.astimezone(timezone.utc)
+
     def validate_for_startup(self) -> list[str]:
         """Return fatal configuration problems (empty list = OK to start)."""
         problems = []
+        try:
+            self.entries_not_before_at()
+        except ValueError as exc:
+            problems.append(
+                "ENTRIES_NOT_BEFORE must be ISO 8601 with a UTC offset, for example "
+                f"2026-12-31T18:30:00+00:00 (got {self.entries_not_before!r}: {exc})"
+            )
         if self.exec_mode not in ("paper", "live"):
             problems.append(f"EXEC_MODE must be paper or live, got {self.exec_mode!r}")
         if self.paper_only and self.exec_mode != "paper":

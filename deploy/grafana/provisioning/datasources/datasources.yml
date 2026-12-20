@@ -71,6 +71,19 @@ datasources:
       maxOpenConns: 4
     secureJsonData:
       password: $GRAFANA_DB_PASSWORD
+  # The live Delta bot's database (compose profile "live"); empty until that bot trades.
+  - name: Signal Bot DB (LIVE Delta Old H)
+    uid: signalbot-db-live
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: grafana_ro
+    jsonData:
+      database: signal_bot_live
+      sslmode: disable
+      postgresVersion: 1600
+      maxOpenConns: 4
+    secureJsonData:
+      password: $GRAFANA_DB_PASSWORD
   - name: Alertmanager
     uid: alertmanager
     type: alertmanager

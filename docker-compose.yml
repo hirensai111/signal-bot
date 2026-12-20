@@ -11,6 +11,7 @@
 #   Control room   127.0.0.1:8081   the optional second paper bot (profile "tp", below)
 #   Control room   127.0.0.1:8082   the optional third paper bot (profile "tp2", below)
 #   Control room   127.0.0.1:8083   the optional Binance demo bot (profile "bn", below)
+#   Control room   127.0.0.1:8084   the optional LIVE Delta bot, real money (profile "live", below)
 #   Prometheus     127.0.0.1:9090   Alertmanager 127.0.0.1:9093   Loki 127.0.0.1:3100
 
 x-logging: &logging
@@ -173,6 +174,51 @@ services:
     stop_grace_period: 30s
     logging: *logging
 
+  # LIVE bot, REAL MONEY: "Old H" (trend_portfolio_tp15_pause_h.toml: the third bot's +1.5R
+  # strategy at 1% base risk, sized 0.5%-1.5% by breakout strength, every account rule
+  # doubled) placing real orders on Delta Exchange India PRODUCTION.  Off unless the
+  # "live" profile is enabled, and it refuses to start until all three are set in .env:
+  #   DELTA_LIVE_API_KEY / DELTA_LIVE_API_SECRET   a production key with trading permission
+  #                                                and this server's IP whitelisted
+  #   DELTA_LIVE_ACKNOWLEDGED=true                 the owner's go-ahead for real money
+  # The key has its own names so no other bot can pick it up, and the paper bots keep
+  # their PAPER_ONLY lock.  ENTRIES_NOT_BEFORE holds new entries until the scheduled
+  # start (default 31 Dec 2026 18:30 UTC = 1 Jan 2027 00:00 IST); before that the bot
+  # runs, signs in and reconciles but takes no trade.  Sizes come from the real account
+  # balance.  Own database signal_bot_live, state volume and control room on 8084
+  # (docs/deployment.md, "Live bot on Delta Exchange India").
+  bot-live:
+    image: signal-bot:${SIGNAL_BOT_COMMIT:-local}
+    pull_policy: never  # built by the "bot" service (docker compose build bot)
+    profiles: ["live"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://signalbot:${POSTGRES_PASSWORD}@postgres:5432/signal_bot_live
+      STRATEGY_CONFIG: signal_bot/research/strategies/trend_portfolio_tp15_pause_h.toml
+      EXEC_MODE: live
+      EXEC_VENUE: delta
+      DELTA_MODE: production
+      PAPER_ONLY: "false"
+      DELTA_API_KEY: ${DELTA_LIVE_API_KEY:-}
+      DELTA_API_SECRET: ${DELTA_LIVE_API_SECRET:-}
+      LIVE_TRADING_ACKNOWLEDGED: ${DELTA_LIVE_ACKNOWLEDGED:-false}
+      ENTRIES_NOT_BEFORE: ${DELTA_LIVE_ENTRIES_NOT_BEFORE:-2026-12-31T18:30:00+00:00}
+      # The largest soft-sized trade risks 1.5% (1% base x 1.5), as researched.
+      RISK_PCT_PER_TRADE: "1.5"
+      OPS_HOST: 0.0.0.0
+      LOG_FORMAT: json
+      PAPER_STATE_PATH: /home/bot/data/paper_state.json
+      BOT_LABEL: "LIVE Delta Old H"
+      TELEGRAM_COMMANDS: "false"
+    volumes: [botdata-live:/home/bot/data]
+    depends_on:
+      postgres: {condition: service_healthy}
+      db-roles: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8084:8080"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *logging
+
   prometheus:
     image: prom/prometheus:v2.53.0
     command:
@@ -276,6 +322,7 @@ services:
       - botdata-tp:/botdata-tp:ro
       - botdata-tp2:/botdata-tp2:ro
       - botdata-bn:/botdata-bn:ro
+      - botdata-live:/botdata-live:ro
     entrypoint: ["sh", "/backup.sh"]
     depends_on:
       postgres: {condition: service_healthy}
@@ -288,6 +335,7 @@ volumes:
   botdata-tp:
   botdata-tp2:
   botdata-bn:
+  botdata-live:
   prometheus-data:
   alertmanager-data:
   loki-data:

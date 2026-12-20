@@ -21,8 +21,9 @@ groups:
           action: "Check the logs for a crash (Grafana > Logs, level=CRITICAL). Startup reconciliation re-derives orders and stops."
       - alert: NotPaperTrading
         # The Binance demo bot (bot-bn) runs live against Binance *demo* trading (practice
-        # funds): delta_mode carries BINANCE_TRADE_MODE there, so demo is exempt.
-        expr: signalbot_build_info{exec_mode!="paper", delta_mode!="demo"} == 1
+        # funds): delta_mode carries BINANCE_TRADE_MODE there, so demo is exempt.  The live
+        # Delta bot (bot-live, profile "live") trades real money on purpose and is exempt.
+        expr: signalbot_build_info{exec_mode!="paper", delta_mode!="demo", instance!="bot-live:8080"} == 1
         labels: {severity: critical, component: bot}
         annotations:
           summary: "The paper deployment is running with exec_mode={{ $labels.exec_mode }}"

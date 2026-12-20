@@ -340,6 +340,108 @@ Backups add `signal_bot_bn-<stamp>.dump`.
 `sudo docker compose --profile bn stop bot-bn`. Open demo positions are not closed by
 stopping the bot; close them on `demo.binance.com` if you stop for good.
 
+## Live bot on Delta Exchange India (Old H, real money)
+
+An optional fifth bot, `bot-live`, trades **real money on Delta Exchange India production**.
+It runs "Old H": `trend_portfolio_tp15_pause_h.toml`, the third bot's +1.5R strategy at 1%
+base risk, sized 0.5% to 1.5% by breakout strength, weak breakouts taken at the floor,
+every account rule doubled (docs/research.md, *Risk sizing by breakout strength*). Signals
+come from production Binance market data, as for every bot.
+
+| | Paper bots | Live Delta bot (`bot-live`) |
+|---|---|---|
+| Orders | simulated | real orders on Delta India production |
+| Account | a paper balance | the real Delta wallet; trades are sized from its balance (Delta keeps rupees at a fixed Rs 85 per USD, so Rs 1,20,000 is about $1,412 and 1% is about $14) |
+| Starts trading | at once | at `ENTRIES_NOT_BEFORE`: default `2026-12-31T18:30:00+00:00`, which is 1 Jan 2027 00:00 IST. Before that it runs, signs in and reconciles, and the control room shows **WAITING TO START** |
+| Database / state | `signal_bot*`, `botdata*` | `signal_bot_live`, `botdata-live` |
+| Control room | 8080 to 8083 | `127.0.0.1:8084` |
+| Telegram | tagged per bot | tagged `[LIVE Delta Old H]`, send-only |
+
+It is off unless the `live` profile is enabled, and it refuses to start until its own key
+and the owner's go-ahead are in `.env` (`DELTA_LIVE_API_KEY`, `DELTA_LIVE_API_SECRET`,
+`DELTA_LIVE_ACKNOWLEDGED=true`). The key has its own variable names so no other bot can
+pick it up; the paper bots keep `PAPER_ONLY=true`.
+
+How orders map onto Delta (`delta/client.py`, `execution/delta_adapter.py`): the entry is
+a `limit_order` with `time_in_force: ioc`, at most 10 bps past the best price, carrying a
+bracket. Once it fills Delta creates two reduce-only orders: a market `stop_loss_order` at
+the stop and a limit `take_profit_order` at the target, both triggered on the last traded
+price. When either closes the position Delta cancels the other.
+
+**Verified on Delta's testnet on 20 Dec 2026**, through the bot's own order code
+(`scripts/delta_adapter_path_check.py`, one BTCUSD contract):
+
+| Check | Result |
+|---|---|
+| Entry accepted and filled (IOC limit) | pass, after a fix: Delta rejected the bot's `limit_ioc` order type until it was sent as `limit_order` + `ioc` |
+| Stop and take-profit resting at the requested prices | pass (stop: market; target: limit at the target price) |
+| The bot sees both on the position | pass |
+| Take-profit triggered, classified as a take-profit, stop cancelled by Delta | pass |
+| Stop-loss triggered, classified as a stop-loss, target cancelled by Delta | pass |
+| Account flat, no orders left | pass, every run |
+| The whole bot in live mode: sign-in, private stream, reconciliation, waiting for the start | pass (0 discrepancies) |
+
+Not covered by those tests: nothing has traded on **production** yet; the testnet lists
+only 6 of the 11 coins (BTC, ETH, SOL, XRP, DOGE, ADA), so the other five run the same code
+unseen; the take-profit filled as a taker (0.05% plus GST, where the backtest assumes the
+0.02% maker fee); an entry that does not fill at once is dropped, not retried; and Delta
+drops both bracket orders if one trigger is already crossed when the entry fills (the
+engine then attaches a stop itself or closes the position and halts).
+
+### Going live
+
+**1. Fund the account** by bank transfer in the Delta India app, and leave it otherwise
+empty: no manual positions or orders. The bot blocks entries next to positions it does not
+own. Deposit everything **before** the start; adding or withdrawing money while it trades
+is read as profit or loss by the drawdown brakes (fix-later list, item 1).
+
+**2. Create a production API key** at india.delta.exchange (Account > API keys) with
+**Trading** permission and the server's public IP whitelisted. Find the IP on the server:
+
+```bash
+curl -s https://api.ipify.org; echo
+```
+
+**3. Add the key and the go-ahead** to `.env` on the server, and add `live` to
+`COMPOSE_PROFILES` (keep the profiles already there):
+
+```bash
+cd /opt/signal-bot && sudo nano .env
+# DELTA_LIVE_API_KEY=...
+# DELTA_LIVE_API_SECRET=...
+# DELTA_LIVE_ACKNOWLEDGED=true
+# COMPOSE_PROFILES=tp,tp2,bn,live
+```
+
+**4. Deploy this commit** (builds the image and starts every enabled bot):
+
+```bash
+cd /opt/signal-bot && sudo bash deploy/update.sh <git sha>
+```
+
+**5. Run the read-only readiness check** (places no orders). It must end with `READY`:
+
+```bash
+cd /opt/signal-bot && sudo docker compose --profile live run --rm --no-deps bot-live python -m signal_bot.ops.live_check
+```
+
+Read every line: `coins` 11/11, `wallet` the balance you expect, `limits` "as researched:
+6 positions, -6R a day, 24 trades a day, kill switch after 15 losses in a row" (a WARN
+there names a leftover setting in `.env` that would tighten the bot), `open positions`
+none, `private socket` accepted, and `scheduled start` showing 01 Jan 2027 00:00 IST. A
+`wallet` FAIL with an authentication error nearly always means the IP is not whitelisted.
+
+**6. Watch the control room** on port 8084 (or Grafana, bot *LIVE Delta Old H*). Until the
+start it shows **WAITING TO START**; any other red or amber state before then is a real
+problem to fix. Telegram says "Scheduled start reached" when entries open. The first
+trading decision is at the next 4h candle close, 20:00 UTC (01:30 IST on 1 Jan).
+
+To change the start time set `DELTA_LIVE_ENTRIES_NOT_BEFORE` in `.env` (ISO 8601 with a
+UTC offset) and run `sudo docker compose up -d bot-live`. To stop new entries at any time
+use **Halt trading** in the control room; open positions keep their exchange stops and
+targets. `sudo docker compose stop bot-live` stops the bot itself, and its resting stops
+and targets stay on Delta.
+
 ## Access and permissions
 
 - **Nothing public.** Every port is bound to `127.0.0.1`. `tailscale serve` makes
