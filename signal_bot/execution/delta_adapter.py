@@ -301,8 +301,14 @@ class DeltaExchangeAdapter:
         out: list[ExchangePosition] = []
         # A stop counts as present if the position carries bracket SL fields *or* a
         # reduce-side stop-loss order is resting for that product (VERIFY on testnet).
+        resting_orders = await self.open_orders()
         stop_orders: dict[str, ExchangeOrder] = {
-            o.symbol: o for o in await self.open_orders() if o.purpose == FillPurpose.STOP_LOSS
+            o.symbol: o for o in resting_orders if o.purpose == FillPurpose.STOP_LOSS
+        }
+        # The bracket target is a resting take_profit_order too (reduce-only limit at the
+        # target price; confirmed on testnet 20 Dec 2026).
+        target_orders: dict[str, ExchangeOrder] = {
+            o.symbol: o for o in resting_orders if o.purpose == FillPurpose.TAKE_PROFIT
         }
         for venue_symbol, product in self.client.symbol_map._products.items():
             if venue_symbol not in self.client.symbol_map._delta_to_binance:
@@ -341,8 +347,12 @@ class DeltaExchangeAdapter:
                         else None,
                         has_stop_loss=bool(row.get("bracket_stop_loss_price"))
                         or resting is not None,
-                        has_take_profit=bool(row.get("bracket_take_profit_price")),
+                        has_take_profit=bool(row.get("bracket_take_profit_price"))
+                        or sym in target_orders,
                         stop_loss_price=stop_price,
+                        take_profit_price=_dec(row["bracket_take_profit_price"])
+                        if row.get("bracket_take_profit_price")
+                        else (target_orders[sym].stop_price if sym in target_orders else None),
                         updated_at=_ts(row.get("updated_at")),
                         trail_amount=resting.trail_amount if resting else None,
                         extra={"unrealized_pnl": row.get("unrealized_pnl")},
