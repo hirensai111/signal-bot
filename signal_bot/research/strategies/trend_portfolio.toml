@@ -1,4 +1,6 @@
-# Trend breakout 0.2.0 run as ONE portfolio on shared capital, on Delta India perpetuals.
+# Trend breakout 0.2.0 run as ONE portfolio on shared capital, on Delta India perpetuals
+# (contract specs from signal_bot/research/delta_universe.json; Binance USD-M specs were used
+# from 8 to 20 Dec 2026 and remain in binance_universe.json).
 # The signal is frozen: [params] must equal trend_breakout.toml (tests/test_portfolio.py checks).
 # The [portfolio] limits were set a priori from the per-trade risk and typical crypto
 # correlations (docs/research.md, "Portfolio"), before any portfolio backtest was run.
@@ -41,8 +43,9 @@ contracts = "signal_bot/research/delta_universe.json"
 respect_listing_dates = true
 
 [costs]
-taker_fee = 0.0005
-maker_fee = 0.0002
+# Delta India futures fees, 0.05% taker and 0.02% maker, plus 18% GST (since 20 Dec 2026).
+taker_fee = 0.00059
+maker_fee = 0.000236
 half_spread_bps = 1.0
 impact_coef = 0.5
 max_participation = 0.05

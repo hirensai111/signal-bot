@@ -170,6 +170,7 @@ jobs:
                          "signal_bot/research/strategies/liquidity_sweep.toml",
                          "signal_bot/research/strategies/trend_portfolio_tp15.toml",
                          "signal_bot/research/strategies/trend_portfolio_tp15_pause.toml",
+                         "signal_bot/research/strategies/trend_portfolio_tp15_pause_h.toml",
                          "signal_bot/venues/paper.py"):
               assert needed in names, needed
           print("ok")

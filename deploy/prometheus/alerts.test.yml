@@ -47,6 +47,16 @@ tests:
               summary: "The paper deployment is running with exec_mode=live"
               action: "Stop it now: docker compose stop bot. This deployment must only run EXEC_MODE=paper."
 
+  - name: the live Delta bot trades real money on purpose and is not a paper-deployment alarm
+    interval: 1m
+    input_series:
+      - series: 'signalbot_build_info{job="signal-bot", instance="bot-live:8080", exec_mode="live", version="2.4.0", commit="x", strategy="trend_portfolio_tp15_pause_h", strategy_version="0.1.0", venue="delta", delta_mode="production"}'
+        values: "1 1"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: NotPaperTrading
+        exp_alerts: []
+
   - name: warm-up failed for every tradable symbol (e.g. Binance HTTP 451)
     interval: 5m
     input_series:

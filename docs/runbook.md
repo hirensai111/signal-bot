@@ -12,6 +12,11 @@ Deploying on a server, dashboards, alerts, backups and the soak test: see
 
 ## Go-live checklist (before setting `LIVE_TRADING_ACKNOWLEDGED=true`)
 
+The live Delta bot (`bot-live`) has its own step-by-step list in deployment.md, *Live bot
+on Delta Exchange India*: its go-ahead is `DELTA_LIVE_ACKNOWLEDGED=true`, and
+`python -m signal_bot.ops.live_check` is the read-only check to run first. The general
+checklist:
+
 1. CI is green on the exact commit you will deploy; record the commit and the strategy `config_hash`.
 2. The strategy's latest research report says **Validated candidate**. A *Not validated* strategy does not go live.
 3. Paper trading for at least 2 weeks with a session report (`signal-bot-research session-report`) showing no unresolved discrepancies, no protective failures and an execution drag in line with research.
@@ -109,7 +114,9 @@ still open.
 | `Trailing stop for <symbol> not moved (...)` | The venue refused a stop amendment | The previous stop is still on the exchange, so the position is protected but at a looser level than the strategy wants. The next 4h close retries; if it keeps failing, check the order on Delta and move the stop by hand to the "Next stop" shown in the control room. |
 | Discrepancy `trailing_stop_mismatch` | The venue's stop differs from the recorded one | Reconciliation re-derives it: a looser venue stop is amended, a tighter one adopted. Persistent mismatches point at a stop edited outside the bot. |
 | `time_stop close failed` | The 30-day time stop could not close the position | Retries every minute; close by hand if it persists. |
+| **WAITING TO START**, reason `scheduled_start: entries open at ...` | `ENTRIES_NOT_BEFORE` is in the future | Nothing: the bot opens entries on its own at that time and says so on Telegram. Change the time in `.env` and restart the bot to move it. |
 | `portfolio_drawdown` breaker | Equity is 20% or more below its peak | New entries stop; open positions keep their stops. It clears when the drawdown recovers below 20%. Review before deciding to continue. |
+| `portfolio_loss_pause` breaker | The cooling-off pause: `loss_pause_after` losing trades in a row | Nothing: new entries stop for `loss_pause_hours` after the latest loss and start again on their own; open positions keep their stops. The reason names the time it ends. |
 | Trend decision refused `portfolio:<rule>` | The shared-account rules refused an entry (`correlated_risk`, `max_open_risk`, `max_entries_per_bar`, ...) | Normal. Each refusal is a cancelled signal row and a `RISK_DENIED` event with the rule. |
 
 ## Tracing a trade

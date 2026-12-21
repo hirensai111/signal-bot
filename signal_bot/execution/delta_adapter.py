@@ -16,11 +16,14 @@ marked ``VERIFY`` need confirming with a real testnet fill before live use.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -150,6 +153,10 @@ class DeltaExchangeAdapter:
 
     def __init__(self, client: DeltaClient) -> None:
         self.client = client
+        self.equity_curve: list[dict] = []
+        self.equity_path: Path | None = None
+        self._initial: float | None = None
+        self._last_point: dict | None = None
 
     # ------------------------------------------------------------------
     def instrument(self, binance_symbol: str) -> InstrumentSpec:
@@ -301,8 +308,14 @@ class DeltaExchangeAdapter:
         out: list[ExchangePosition] = []
         # A stop counts as present if the position carries bracket SL fields *or* a
         # reduce-side stop-loss order is resting for that product (VERIFY on testnet).
+        resting_orders = await self.open_orders()
         stop_orders: dict[str, ExchangeOrder] = {
-            o.symbol: o for o in await self.open_orders() if o.purpose == FillPurpose.STOP_LOSS
+            o.symbol: o for o in resting_orders if o.purpose == FillPurpose.STOP_LOSS
+        }
+        # The bracket target is a resting take_profit_order too (reduce-only limit at the
+        # target price; confirmed on testnet 20 Dec 2026).
+        target_orders: dict[str, ExchangeOrder] = {
+            o.symbol: o for o in resting_orders if o.purpose == FillPurpose.TAKE_PROFIT
         }
         for venue_symbol, product in self.client.symbol_map._products.items():
             if venue_symbol not in self.client.symbol_map._delta_to_binance:
@@ -341,8 +354,12 @@ class DeltaExchangeAdapter:
                         else None,
                         has_stop_loss=bool(row.get("bracket_stop_loss_price"))
                         or resting is not None,
-                        has_take_profit=bool(row.get("bracket_take_profit_price")),
+                        has_take_profit=bool(row.get("bracket_take_profit_price"))
+                        or sym in target_orders,
                         stop_loss_price=stop_price,
+                        take_profit_price=_dec(row["bracket_take_profit_price"])
+                        if row.get("bracket_take_profit_price")
+                        else (target_orders[sym].stop_price if sym in target_orders else None),
                         updated_at=_ts(row.get("updated_at")),
                         trail_amount=resting.trail_amount if resting else None,
                         extra={"unrealized_pnl": row.get("unrealized_pnl")},
@@ -382,14 +399,33 @@ class DeltaExchangeAdapter:
         except Exception as exc:
             raise ExchangeUnavailable(str(exc)) from exc
         out = []
+        exit_orders: dict[str, dict] = {}
         for row in _result(resp) or []:
             fill = parse_fill(row, client_order_id)
             if fill.side != exit_side or str(row.get("order_id")) == order.exchange_order_id:
                 continue
             if since is not None and fill.occurred_at < since:
                 continue
-            if fill.purpose == FillPurpose.ENTRY:
-                fill = replace(fill, purpose=FillPurpose.UNKNOWN)
+            if fill.purpose in (FillPurpose.ENTRY, FillPurpose.UNKNOWN):
+                # The fill feed usually omits stop_order_type and bracket child
+                # client IDs. Resolve the actual child order instead of guessing
+                # stop/TP purpose from the execution price (which may gap).
+                exit_id = str(row.get("order_id") or "")
+                if exit_id:
+                    if exit_id not in exit_orders:
+                        try:
+                            detail = await self.client.get_order_status(exit_id)
+                        except Exception as exc:
+                            raise ExchangeUnavailable("exit order details unavailable") from exc
+                        exit_orders[exit_id] = _result(detail) or {}
+                    detail = exit_orders[exit_id]
+                    if not isinstance(detail, dict) or str(detail.get("id")) != exit_id:
+                        raise ExchangeUnavailable("exit order identity mismatch")
+                    purpose = _purpose(detail)
+                    fill = replace(
+                        fill,
+                        purpose=FillPurpose.UNKNOWN if purpose == FillPurpose.ENTRY else purpose,
+                    )
             out.append(fill)
         return out
 
@@ -487,6 +523,95 @@ class DeltaExchangeAdapter:
             (_dec(p.extra.get("unrealized_pnl")) for p in await self.positions()), Decimal("0")
         )
         return balance + unrealized
+
+    # ------------------------------------------------------------------
+    # equity history and account summary for the control room and phone app
+    # ------------------------------------------------------------------
+    def load_equity_curve(self, path: str | Path) -> None:
+        """Restore the equity history (and starting balance) saved by earlier runs."""
+        self.equity_path = Path(path)
+        try:
+            saved = json.loads(self.equity_path.read_text())
+            self.equity_curve = list(saved.get("curve") or [])
+            self._initial = saved.get("initial")
+        except FileNotFoundError:
+            pass
+        except Exception:
+            logger.exception("Delta equity history at %s not readable", self.equity_path)
+
+    def _save_equity_curve(self) -> None:
+        if self.equity_path is None:
+            return
+        tmp = self.equity_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"initial": self._initial, "curve": self.equity_curve[-20000:]}))
+        tmp.replace(self.equity_path)
+
+    async def snapshot_equity(self) -> dict:
+        """One equity point: wallet balance plus open positions' unrealised P&L.
+
+        Read-only (wallet and positions).  The first point ever taken is kept as the
+        starting balance, so it should be taken before the first trade.
+        """
+        resp = await self._call("balance", self.client.get_balance())
+        rows = _result(resp)
+        if isinstance(resp, dict) and "balances" in resp:
+            rows = resp["balances"]
+        cash = None
+        for row in rows or []:
+            asset = str(row.get("asset_symbol") or row.get("asset") or "").upper()
+            if asset in ("USD", "USDT"):
+                cash = _dec(row.get("balance"))
+                break
+        if cash is None:
+            raise ExchangeUnavailable("no USD/USDT balance row in wallet response")
+        unrealized = sum(
+            (_dec(p.extra.get("unrealized_pnl")) for p in await self.positions()), Decimal("0")
+        )
+        point = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "equity": float(cash + unrealized),
+            "cash": float(cash),
+            "unrealized": float(unrealized),
+        }
+        if self._initial is None:
+            self._initial = point["cash"]
+        self._last_point = point
+        self.equity_curve.append(point)
+        del self.equity_curve[:-20000]
+        self._save_equity_curve()
+        return point
+
+    async def run_equity_snapshots(self, interval: float = 300.0) -> None:
+        # Every 5 minutes: a snapshot reads the wallet and every product's position
+        # (about a dozen requests), so it stays well inside Delta's rate limits.
+        while True:
+            try:
+                await self.snapshot_equity()
+            except Exception:
+                logger.warning("Delta equity snapshot failed", exc_info=True)
+            await asyncio.sleep(interval)
+
+    def account_summary(self) -> dict | None:
+        """The paper broker's account summary fields, from the latest wallet snapshot.
+
+        Delta's wallet does not split realised P&L, fees and funding, so those are
+        None here; the trade results carry realised P&L and fees per trade.
+        """
+        p = self._last_point
+        if p is None:
+            return None
+        initial = self._initial or p["cash"]
+        return {
+            "initial": initial,
+            "equity": p["equity"],
+            "cash": p["cash"],
+            "unrealized": p["unrealized"],
+            "realized_pnl": None,
+            "fees_paid": None,
+            "funding": None,
+            "return_pct": (p["equity"] / initial - 1) * 100 if initial else 0.0,
+            "book_source_error": None,
+        }
 
     async def available_balance(self) -> Decimal:
         resp = await self._call("balance", self.client.get_balance())

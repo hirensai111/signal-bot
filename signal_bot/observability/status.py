@@ -12,15 +12,45 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from signal_bot.db.models import OperatorAudit, Order
+from signal_bot.db.models import Fill, OperatorAudit, Order, Signal, TradeResult
 
 logger = logging.getLogger(__name__)
+
+# A live adapter reads the wallet every 1 to 5 minutes; three missed readings is a fault.
+ACCOUNT_STALE_SECONDS = 900.0
 
 
 def _iso(value):
     return value.isoformat() if isinstance(value, datetime) else value
+
+
+def _text(value):
+    return None if value is None else str(value)
+
+
+def _trade_plan(order, opened: dict) -> dict[str, Any]:
+    """What a closed trade was opened with (venue prices), from its order."""
+    if order is None:
+        return {
+            "opened_at": None,
+            "initial_stop": None,
+            "final_stop": None,
+            "take_profit": None,
+            "contract_value": None,
+            "stop_mode": None,
+            "time_stop_at": None,
+        }
+    return {
+        "opened_at": _iso(opened.get(order.id) or order.submitted_at or order.created_at),
+        "initial_stop": _text(order.stop_loss_price),
+        "final_stop": _text(order.current_stop_price),
+        "take_profit": _text(order.take_profit_price),
+        "contract_value": str(order.contract_value or 1),
+        "stop_mode": {"stepped": "trailing", "native": "trailing"}.get(order.trail_mode, "fixed"),
+        "time_stop_at": _iso(order.time_stop_at),
+    }
 
 
 @dataclass
@@ -53,6 +83,42 @@ class StatusService:
             out.setdefault(symbol, {})[interval] = round(age, 1)
         return out
 
+    def _account_component(self) -> dict[str, Any]:
+        """The account's health line: the paper broker, or the real exchange account.
+
+        A live adapter has no summary until its first balance reading, and reads the
+        wallet every few minutes after that; a reading that stops arriving is degraded.
+        """
+        summary = self.adapter.account_summary() or {}
+        if getattr(self.adapter, "venue", None) not in ("delta", "binance"):
+            err = summary.get("book_source_error")
+            return {
+                "name": "Paper broker",
+                "status": "degraded" if err else "healthy",
+                "detail": err or "matching on live order books",
+            }
+        if not summary:
+            return {
+                "name": "Exchange account",
+                "status": "starting",
+                "detail": "no balance reading yet",
+            }
+        age = None
+        curve = getattr(self.adapter, "equity_curve", None) or []
+        try:
+            read_at = datetime.fromisoformat(curve[-1]["ts"])
+            age = (datetime.now(timezone.utc) - read_at).total_seconds()
+        except (IndexError, KeyError, TypeError, ValueError):
+            pass
+        if age is None:
+            return {"name": "Exchange account", "status": "healthy", "detail": "balance read"}
+        stale = age > ACCOUNT_STALE_SECONDS
+        return {
+            "name": "Exchange account",
+            "status": "degraded" if stale else "healthy",
+            "detail": f"balance read {age:.0f}s ago" + (": no newer reading" if stale else ""),
+        }
+
     def components(self) -> list[dict[str, Any]]:
         comps = []
         md = self.market_data()
@@ -83,14 +149,7 @@ class StatusService:
                 }
             )
         if self.adapter is not None and hasattr(self.adapter, "account_summary"):
-            err = self.adapter.account_summary().get("book_source_error")
-            comps.append(
-                {
-                    "name": "Paper broker",
-                    "status": "degraded" if err else "healthy",
-                    "detail": err or "matching on live order books",
-                }
-            )
+            comps.append(self._account_component())
         if self.governor is not None:
             gate_open, why = self.governor.gate_open()
             comps.append(
@@ -163,6 +222,123 @@ class StatusService:
             for o in rows
         ]
 
+    async def trades(self, limit: int = 500) -> list[dict[str, Any]] | dict:
+        """Closed trades, newest first, with net P&L and realised R.
+
+        500 covers the whole forward test (a few trades a week), so the control room
+        shows every earlier closed trade and a complete closed-trade P&L curve.
+
+        Each trade also carries the plan it was opened with (stops, target, when it
+        opened), read from its order.  Those are extras: if they can't be read the
+        trades are still listed, with the extras empty.
+        """
+        try:
+            async with self.session_factory() as session:
+                rows = await session.execute(
+                    select(TradeResult).order_by(TradeResult.closed_at.desc()).limit(limit)
+                )
+                results = list(rows.scalars())
+                orders, opened = await self._trade_orders(session, results)
+                return [
+                    {
+                        "id": str(t.signal_id),
+                        "symbol": t.symbol,
+                        "side": t.side,
+                        "entry": str(t.actual_entry),
+                        "exit": str(t.exit_price),
+                        "exit_reason": t.exit_reason,
+                        "size": str(t.size_filled),
+                        "net_pnl": float(t.net_pnl),
+                        "fees": float(t.fees),
+                        "realized_r": float(t.realized_r),
+                        "closed_at": _iso(t.closed_at),
+                        "gross_pnl": float(t.gross_pnl),
+                        "funding": float(t.funding),
+                        "intended_entry": str(t.intended_entry),
+                        "entry_slippage_bps": float(t.entry_slippage_bps),
+                        **_trade_plan(orders.get(t.signal_id), opened),
+                    }
+                    for t in results
+                ]
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    async def decisions(self, limit: int = 150) -> list[dict[str, Any]] | dict:
+        """Every entry the strategy considered, newest first: taken or refused, and why.
+
+        One row per signal.  ``bar_close`` is the 4h close it was decided at; a refused
+        signal keeps the rule that refused it in ``reason``.
+        """
+        try:
+            async with self.session_factory() as session:
+                rows = await session.execute(
+                    select(Signal).order_by(Signal.created_at.desc()).limit(limit)
+                )
+                out = []
+                for s in rows.scalars():
+                    features = s.pattern_features if isinstance(s.pattern_features, dict) else {}
+                    out.append(
+                        {
+                            "id": str(s.id),
+                            "symbol": s.delta_symbol or s.symbol,
+                            "side": s.side,
+                            "status": s.status,
+                            "reason": s.cancelled_reason,
+                            "bar_close": features.get("bar_close"),
+                            "created_at": _iso(s.created_at),
+                            "rank": features.get("rank"),
+                            "batch_size": features.get("batch_size"),
+                            "strength": features.get("strength"),
+                            "risk_pct": float(s.risk_pct),
+                            "entry": str(s.entry),
+                            "stop": str(s.stop_loss),
+                            "take_profit": _text(s.take_profit),
+                        }
+                    )
+                return out
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    async def _trade_orders(self, session, results: list) -> tuple[dict, dict]:
+        """Each closed trade's order, and when that order first filled."""
+        ids = [t.signal_id for t in results]
+        if not ids:
+            return {}, {}
+        try:
+            found = await session.execute(select(Order).where(Order.signal_id.in_(ids)))
+            orders = {o.signal_id: o for o in found.scalars()}
+            opened: dict = {}
+            if orders:
+                fills = await session.execute(
+                    select(Fill.order_id, func.min(Fill.occurred_at))
+                    .where(Fill.order_id.in_([o.id for o in orders.values()]))
+                    .where(Fill.purpose == "entry")
+                    .group_by(Fill.order_id)
+                )
+                opened = {order_id: at for order_id, at in fills.all()}
+            return orders, opened
+        except Exception:
+            logger.exception("Closed trades: the orders' plan could not be read")
+            return {}, {}
+
+    def _mark(self, order) -> float | None:
+        """Latest completed 4h close for the order's symbol, in the venue's price terms.
+
+        The same price the portfolio limits and the trailing stop are judged on; it is
+        not a tick-by-tick mark.
+        """
+        if self.trend is None:
+            return None
+        try:
+            adapter = self.trend.portfolio.adapter
+            symbol = adapter.binance_symbol(order.symbol) or order.symbol
+            close = self.trend.history.last_close_price(symbol)
+        except Exception:
+            return None
+        if close is None:
+            return None
+        return float(close) + float(order.price_basis or 0)
+
     async def protection(self) -> list[dict[str, Any]] | dict:
         """Open positions' stops: mode, initial and current stop, trail, time stop."""
         from signal_bot.execution.orders import OrderState
@@ -202,9 +378,15 @@ class StatusService:
                     else str(o.take_profit_price),
                     "trail_distance": None if o.trail_distance is None else str(o.trail_distance),
                     "best_reference_price": None if o.best_price is None else str(o.best_price),
+                    # venue price = reference price + basis; size x contract value = units
+                    "price_basis": None if o.price_basis is None else str(o.price_basis),
+                    "contract_value": str(o.contract_value or 1),
+                    "mark": self._mark(o),
                     "stop_updated_at": _iso(o.stop_updated_at),
                     "time_stop_at": _iso(o.time_stop_at),
                     "protective": o.protective_status,
+                    "opened_at": _iso(o.submitted_at or o.created_at),
+                    "signal_id": str(o.signal_id),
                 }
             )
         return out
@@ -261,6 +443,8 @@ class StatusService:
             "equity_curve": curve,
             "positions": self.position_view.snapshot() if self.position_view else [],
             "orders": await self.orders(),
+            "trades": await self.trades(),
+            "decisions": await self.decisions(),
             "discrepancies": list(getattr(self.reconciler, "last_discrepancies", []) or []),
             "event_bus": bus_stats,
             "event_backlog": sum(s["lag"] for s in bus_stats.get("subscribers", {}).values()),

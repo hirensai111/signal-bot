@@ -1,5 +1,164 @@
 # Changelog
 
+## Unreleased
+
+The second paper bot's slot now forward-tests "idea H" risk sizing on the third bot's
+strategy at 1%, replacing the +1.5R bot.
+
+### Added
+- **Phone app** (`signal_bot/phone`, compose service `phone`, `127.0.0.1:8090`): every
+  bot on one installable page for a phone over Tailscale. Home (real-money balance,
+  today, balance chart, every bot, open positions), Positions (entry, price now, stop,
+  target, P&L, R, protection), one position with a candle chart, History, one bot
+  (where the balance comes from, safety limits), Health (each bot's checks, firing
+  alerts, stops and restarts) and Control (Stop and Restart with the operator token).
+  Money is always rupees with dollars beneath, at `PHONE_USD_INR` (85). The service has
+  no `.env` and holds no secret; Stop and Restart pass the phone's token to the bot.
+  Logo: dark tile, two yellow candles (`scripts/build_phone_icons.py` draws the icons).
+  See docs/deployment.md, "Phone app".
+- **Each trade's story, for the phone and iPhone apps.** A bot's `/api/status` now gives
+  every closed trade the plan it was opened with (first and last stop, target, size,
+  when it opened, from its order and first entry fill) plus gross P&L, funding and
+  entry slippage, and gives open positions their opening time. The phone service adds
+  what it risked (1R in money), the hold time and a plain reason for the exit, and
+  `/api/candles` takes `start`/`end` (and `15m`) for the candles of a past trade.
+  The iPhone app has a page for each closed trade (candles with entry, exit, stops and
+  target; its best and worst points; step by step; every number), a History with
+  win/loss runs, results by coin and by month, a "Lately" list on Home, and "so far"
+  figures on open positions. Alerts name the bot they are about, and the always-on
+  heartbeat no longer counts as an issue.
+- **Notifications for the iPhone app** (`signal_bot/notify`, compose service `notifier`).
+  It watches the bots through the phone service and sends through Apple's push service:
+  trades opened and closed on the real-money bot (entry, stop, risk; result and how it
+  closed), orders not filled, any bot stopped, restarted, paused, started or not
+  answering for 5 minutes, a trade without its stop for 2 minutes, critical alerts,
+  and a daily summary. Each phone sets what it gets in the app; quiet hours hold trade
+  news for one notification afterwards, never safety news. A tap opens the trade,
+  position or bot. Everything sent is kept in an inbox in the app (the bell on Home),
+  which also works without push. The first look at a bot only records, so starting the
+  service never floods the phone. Apple's key is a file in `secrets/apns/` that only
+  this service reads; the phone service still holds no secret and forwards the app's
+  `/api/notify/...` requests. See docs/deployment.md, "Notifications". New dependency:
+  `httpx[http2]` (Apple's service is HTTP/2 only).
+- **Decisions and "closest to a trade", from the bot to the iPhone app.** `/api/status`
+  now lists every signal the strategy saw (`decisions`: taken or refused, the rule that
+  refused it, the 4h close it was decided at) and, under `trend.watch`, each coin's last
+  close with the prices the next close must pass to open a long or a short. The levels
+  come from `signals.trend.breakout_levels`, the entry rule read one bar ahead; a test
+  checks they predict exactly the entries `trend_decisions` takes. The phone service
+  turns refusals into plain words and ranks the coins nearest first.
+- **iPhone app: six more things.** Compare bots (every balance as percent change on one
+  chart, with dip, win rate and average trade side by side); Decisions (what a bot did
+  at each 4-hour close, and why it passed on a signal); Closest to a trade (how far
+  each coin is from a breakout); a profit Calendar (each day's result, week and month
+  totals, tap a day for its trades); Export (the trades on screen as a CSV file through
+  the share sheet); and the last numbers saved on the phone, so the app opens with them
+  and says how old they are when the server can't be reached.
+- **Balance history for the live Delta bot:** it now records its wallet balance plus
+  open P&L every 5 minutes (`delta_equity.json`, read-only calls) and reports an
+  account summary, so the control room and phone app show its balance. The first
+  reading is kept as the starting balance.
+- **Live bot on Delta Exchange India** (`bot-live`, compose profile `live`): Old H
+  (`trend_portfolio_tp15_pause_h.toml`) with real orders on Delta India production, its own
+  database (`signal_bot_live`), state volume, control room (8084), Grafana entry, backups
+  and alert label. It needs its own key (`DELTA_LIVE_API_KEY` / `_SECRET`) and
+  `DELTA_LIVE_ACKNOWLEDGED=true`; nothing else can trade live on Delta.
+- **Scheduled start** (`ENTRIES_NOT_BEFORE`, ISO 8601 with a UTC offset): the bot runs,
+  signs in and reconciles but refuses new entries until that moment, then opens on its
+  own. The control room shows WAITING TO START. The live bot defaults to
+  2026-12-31T18:30:00+00:00 (1 Jan 2027 00:00 IST).
+- **Live readiness check** (`python -m signal_bot.ops.live_check`, read-only): key and
+  wallet, the 11 coins, a clean account, the private socket, the scheduled start, and
+  whether leftover operator settings tighten the researched rules.
+- **`scripts/delta_adapter_path_check.py`:** a guarded testnet check that sends one order
+  through the bot's own Delta order code and watches the stop and take-profit.
+- **Delta testnet execution verification** (merged from the November branch): guarded
+  fill, stop-loss, take-profit and restart probes with their evidence, and the fixes
+  they led to.
+- **Minimum breakout strength** (portfolio rule 12, off by default): with
+  `min_breakout_strength`, candidates that broke out by less than that many ATR are refused
+  (`weak_breakout`) before slots and open-risk sharing are worked out.
+- **Same-candle exits decided from finer candles** (research simulator): when one 4h candle
+  touches both the stop and the target, it is replayed on 1h, then cached 5m candles;
+  still-unclear cases keep the stop and are flagged in `trade.extra["same_bar_exit"]`.
+- **Soft sizing** (portfolio rule 10, off by default): with `soft_sizing`, each trade risks
+  `risk_per_trade` × 0.5–1.5 by breakout strength (`soft_strength_low` 0.32 to
+  `soft_strength_high` 1.12 ATR). `RISK_PCT_PER_TRADE` then caps the largest trade.
+- **Proportional sharing** (portfolio rule 11, off by default): with `share_open_risk`, a
+  bar whose strongest takeable candidates ask for more than the open-risk room left has
+  every candidate scaled down pro rata instead of the weakest refused.
+- **`trend_portfolio_tp15_pause_h`:** the third bot's strategy at 1% base risk, every
+  account rule doubled, up to 4 entries per bar, both rules on, $5,000 start.
+  Reproduces the research run exactly (long view +581.5%, development +100.5%,
+  holdout +35.2% on $10,000).
+- **`deploy/reset-paper-tp.sh`:** one-time switch of the `bot-tp` slot. Saves the old
+  database and paper checkpoint, empties both, and starts a fresh $5,000 account.
+
+### Fixed
+- **The live bot's real account was listed as "Paper broker".** A bot trading on Delta or
+  Binance showed "Paper broker: matching on live order books" in its health list, in the
+  control room and the phone app. It is now "Exchange account", with how long ago the
+  balance was read, and it turns amber when no reading has arrived for 15 minutes. The
+  status page also no longer fails in the seconds after a start, before the first
+  balance reading (the account summary was empty and the page read a field from it).
+- **iPhone app: an empty band above the balance, and zero shown as a gain.** Home now
+  draws its own top row (name, inbox bell, status) instead of an empty system title
+  bar, and the other tabs use the compact bar title. A change of nothing is neutral
+  (no arrow, no green), a flat chart line is grey, and a bot on a planned pause shows
+  as "paused" rather than as two issues.
+- **A pause after a run of losses was reported as a drawdown halt.** The cooling-off
+  pause opened the `portfolio_drawdown` breaker with "drawdown 4.5% >= halt 20%", in
+  the control room, Telegram and the phone app. It now opens its own breaker,
+  `portfolio_loss_pause`, whose reason gives the number of losses and when the pause
+  ends; `portfolio_drawdown` opens only for a real drawdown halt. Entries are blocked
+  exactly as before. The phone app says "Paused after 7 losses in a row" and when new
+  trades start again.
+- **A bot that started inside a pause paged "Risk governor cannot evaluate limits".**
+  With a breaker open the governor's health gauge was never set, so after a restart it
+  stayed 0 and the critical `RiskGovernorUnhealthy` alert fired for the whole pause.
+  Blocking on a breaker now reads as healthy (a failed state store still reads
+  unhealthy).
+- **The iPhone app could not read the real bots' data** (it showed "Can't reach your
+  server"): one field of an unexpected type failed the whole answer. Fields it can't
+  read now count as missing.
+- **Delta rejected every entry the bot would have sent.** The order type went out as
+  `limit_ioc`; Delta accepts only `limit_order` and `market_order`. It is now sent as
+  `limit_order` with `time_in_force: ioc`. Found and confirmed fixed on Delta's testnet
+  (20 Dec 2026); the paper bots simulate fills and never used this path.
+- **Delta positions report their take-profit order**, not only the stop.
+
+### Changed
+- **Server updates no longer reinstall every library.** The image build installed the
+  bots' libraries (pandas, pyarrow, numpy, ...) in the same step as the bot's own code
+  and after the commit label, so each `deploy/update.sh` threw Docker's cache away and
+  spent 12 minutes or more on the server. The libraries now install in their own
+  earlier step, redone only when the dependency list in `pyproject.toml` changes; an
+  ordinary update rebuilds in seconds. The image's contents are the same.
+- **Research configs use Binance specs:** every `trend_portfolio*.toml` takes contract sizes,
+  position limits and listing dates from `signal_bot/research/binance_universe.json`
+  (`scripts/build_binance_universe.py`, Binance USD-M exchangeInfo) instead of Delta India.
+  Live and paper bots are unaffected: they read specs from their venue.
+- **Research configs back on Delta India specs, with GST** (20 Dec 2026): real money will
+  trade on Delta Exchange India, so every `trend_portfolio*.toml` takes contract sizes,
+  position limits and listing dates from `delta_universe.json` again and charges Delta's
+  fees plus 18% GST (`taker_fee = 0.00059`, `maker_fee = 0.000236`). Supersedes the entry
+  above; `binance_universe.json` is kept. Live and paper bots are unaffected.
+- **`bot-tp`** runs `trend_portfolio_tp15_pause_h.toml` with `PAPER_INITIAL_EQUITY=5000`
+  and its own `RISK_PCT_PER_TRADE=1.5`; label `Pause + H 1%` in Telegram, alerts and
+  Grafana. The main, third and Binance demo bots are unchanged. Deployed on 7 Dec 2026.
+- **`trend_portfolio_tp15_pause_h`** skips breakouts under 0.32 ATR
+  (`min_breakout_strength = 0.32`) instead of taking them at the 0.5% floor (8 Dec 2026).
+- **`trend_portfolio_tp15_pause_h`** takes breakouts under 0.32 ATR again at the 0.5% floor
+  (`min_breakout_strength = 0`, 20 Dec 2026): year by year on $1,500 at 1%, the skip won
+  2023 and 2025 and lost 2024 and 2026, and 2026 is the only year its cut-off was not read
+  from. Rule 12 stays in the code, off by default.
+
+### Docs
+- **docs/research.md:** the December research (entry indicators, soft sizing, the
+  refused-signal study, idea H) and the retirement of the +1.5R paper bot.
+- **Official reports** for `trend_portfolio_tp15_pause_h` (development, 2021-2025 and
+  holdout) in docs/reports, logged in docs/research-log.jsonl.
+
 ## 2.4.0
 
 A third paper bot to forward-test two account rules on the second bot's strategy.

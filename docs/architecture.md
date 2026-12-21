@@ -152,8 +152,9 @@ event.
   audited operator action clears it.
 * **Circuit breakers**: in-memory and condition-bound, cleared by the component that
   raised them once the condition recovers: `exchange_stream`, `exchange_auth`,
-  `unresolved_order:<id>`, `orphan_position:<symbol>`, `task_crashed`, and
-  `portfolio_drawdown` (trend mode: equity 20% below its peak).
+  `unresolved_order:<id>`, `orphan_position:<symbol>`, `task_crashed`,
+  `portfolio_drawdown` (trend mode: equity 20% below its peak) and
+  `portfolio_loss_pause` (trend mode: the cooling-off pause after a run of losses).
 * **Limits**: daily loss (realised and worst-case budget), trades per day (counted
   at submission), concurrent exposure (any order that may hold exposure), consecutive
   losses, minimum balance.

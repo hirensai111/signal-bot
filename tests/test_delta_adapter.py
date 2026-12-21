@@ -502,3 +502,62 @@ def test_instrument_carries_the_venue_position_limit():
 def test_parse_order_reads_stop_and_trail_fields():
     order = parse_order({**STOP_CHILD, "trail_amount": "450", "client_order_id": "x"})
     assert order.stop_price == Decimal("64500.5") and order.trail_amount == Decimal("450")
+
+
+# As seen on Delta testnet, 20 Dec 2026: the bracket target is its own resting order, a
+# reduce-only limit at the target price with stop_order_type take_profit_order.
+TARGET_CHILD = {
+    "id": 778,
+    "product_symbol": "BTCUSD",
+    "side": "sell",
+    "size": 5,
+    "unfilled_size": 5,
+    "state": "pending",
+    "order_type": "limit_order",
+    "stop_order_type": "take_profit_order",
+    "stop_price": "66500",
+    "limit_price": "66500",
+    "reduce_only": True,
+}
+
+
+async def test_positions_report_the_resting_take_profit_order_too():
+    adapter = _mapped_adapter(
+        get_open_orders=AsyncMock(return_value={"result": [STOP_CHILD, TARGET_CHILD]}),
+        get_open_positions=AsyncMock(return_value={"result": [POSITION]}),
+    )
+    [pos] = await adapter.positions()
+    assert pos.has_stop_loss and pos.stop_loss_price == Decimal("64500.5")
+    assert pos.has_take_profit and pos.take_profit_price == Decimal("66500")
+
+
+async def test_a_position_with_only_a_stop_reports_no_take_profit():
+    adapter = _mapped_adapter(
+        get_open_orders=AsyncMock(return_value={"result": [STOP_CHILD]}),
+        get_open_positions=AsyncMock(return_value={"result": [POSITION]}),
+    )
+    [pos] = await adapter.positions()
+    assert pos.has_stop_loss and not pos.has_take_profit and pos.take_profit_price is None
+
+
+async def test_equity_history_and_account_summary(tmp_path):
+    adapter = _adapter(
+        get_balance=AsyncMock(
+            return_value={"result": [{"asset_symbol": "USD", "balance": "1411.76"}]}
+        )
+    )
+    adapter.positions = AsyncMock(return_value=[])
+    adapter.load_equity_curve(tmp_path / "delta_equity.json")
+    assert adapter.account_summary() is None
+    await adapter.snapshot_equity()
+    adapter.client.get_balance = AsyncMock(
+        return_value={"result": [{"asset_symbol": "USD", "balance": "1450.00"}]}
+    )
+    await adapter.snapshot_equity()
+    summary = adapter.account_summary()
+    # the first snapshot ever taken is the starting balance, and it survives a restart
+    assert summary["initial"] == 1411.76 and summary["equity"] == 1450.0
+    assert summary["fees_paid"] is None and round(summary["return_pct"], 2) == 2.71
+    again = _adapter()
+    again.load_equity_curve(tmp_path / "delta_equity.json")
+    assert len(again.equity_curve) == 2 and again._initial == 1411.76

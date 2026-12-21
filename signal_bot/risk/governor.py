@@ -102,6 +102,11 @@ class RiskGovernor:
         # The "every open stop is hit today" projection; the trend portfolio replaces it
         # with its own open-risk cap (risk/portfolio.py), so main turns it off there.
         self.project_open_risk = True
+        # Scheduled start (ENTRIES_NOT_BEFORE, set by main): entries are refused until this
+        # aware UTC moment, checked after every other rule so a real problem (bad key, no
+        # balance, an open breaker) still shows as itself while the bot waits.
+        self.entries_not_before: datetime | None = None
+        self._start_was_pending = False
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -175,7 +180,18 @@ class RiskGovernor:
             return False, f"circuit_breaker:{name}: {reason}"
         if not self.healthy:
             return False, "risk_governor_unhealthy"
+        pending = self.scheduled_start_pending()
+        if pending is not None:
+            return False, pending
         return True, None
+
+    def scheduled_start_pending(self) -> str | None:
+        """The refusal reason while entries wait for ``entries_not_before``, else None."""
+        at = self.entries_not_before
+        if at is None or self.clock.now() >= at:
+            return None
+        self._start_was_pending = True
+        return f"scheduled_start: entries open at {at:%Y-%m-%d %H:%M} UTC"
 
     def observe_exchange_positions(self, count: int) -> None:
         """Reconciler feeds the venue's open-position count (source of truth)."""
@@ -186,6 +202,11 @@ class RiskGovernor:
     # ------------------------------------------------------------------
     async def check(self, signal: Signal | None = None) -> tuple[bool, str | None]:
         if self._breakers:
+            # Blocking on a breaker is the governor working, not failing.  Without this
+            # the health gauge kept whatever it last held: 0 for the whole of a pause
+            # that was already on when the bot started, which paged "cannot evaluate
+            # limits" for a bot that was correctly holding entries back.
+            metrics.GOVERNOR_HEALTHY.set(1 if self._state_store_ok else 0)
             name, reason = next(iter(self._breakers.items()))
             return self._deny("circuit_breaker", f"circuit_breaker:{name}: {reason}")
 
@@ -213,6 +234,13 @@ class RiskGovernor:
                 "min_balance_usdt",
                 f"min_balance_usdt breached: {balance} < {self.min_balance_usdt}",
             )
+        pending = self.scheduled_start_pending()
+        if pending is not None:
+            if signal is None:
+                # The periodic poll: show why nothing trades, without counting a denial.
+                self.last_verdict = (False, pending)
+                return False, pending
+            return self._deny("scheduled_start", pending)
         if (
             signal is not None
             and self.portfolio_check is not None
@@ -229,17 +257,37 @@ class RiskGovernor:
         return True, None
 
     async def check_portfolio_drawdown(self) -> dict | None:
-        """Open/clear the ``portfolio_drawdown`` breaker from marked-to-market equity."""
+        """Open/clear the portfolio breakers from the marked-to-market account summary.
+
+        ``portfolio_drawdown``: equity is at or past the halt drawdown from its peak.
+        ``portfolio_loss_pause``: the cooling-off pause after a run of losing trades.
+        Whenever the summary says entries are not allowed, at least one of them is open;
+        a block with no recognisable cause is reported as the drawdown breaker.
+        """
         if self.portfolio_monitor is None:
             return None
         summary = await self.portfolio_monitor()
         if summary is None:
             return None
-        if not summary.get("entries_allowed", True):
+        blocked = not summary.get("entries_allowed", True)
+        limits = summary.get("limits") or {}
+        halt = limits.get("drawdown_halt")
+        drawdown = summary.get("drawdown_pct")
+        paused_until = summary.get("loss_pause_until")
+        past_halt = halt is not None and drawdown is not None and drawdown >= halt * 100 - 1e-4
+        if blocked and paused_until:
+            self.set_breaker(
+                "portfolio_loss_pause",
+                f"{summary.get('loss_streak')} losing trades in a row: "
+                f"no new entries until {paused_until}",
+            )
+        else:
+            self.clear_breaker("portfolio_loss_pause")
+        if blocked and (past_halt or not paused_until):
+            halt_text = "?" if halt is None else f"{halt * 100:.1f}"
             self.set_breaker(
                 "portfolio_drawdown",
-                f"drawdown {summary.get('drawdown_pct')}% >= halt "
-                f"{summary['limits']['drawdown_halt'] * 100:.1f}% of peak equity",
+                f"drawdown {drawdown}% >= halt {halt_text}% of peak equity",
             )
         else:
             self.clear_breaker("portfolio_drawdown")
@@ -412,6 +460,7 @@ class RiskGovernor:
                 "circuit_breakers": dict(self._breakers),
                 "healthy": self.healthy,
                 "blocking_reason": self.last_verdict[1] if self.last_verdict else None,
+                "entries_not_before": self._entries_not_before_iso(),
                 "limits": {
                     "daily_loss_limit_r": self.daily_loss_limit_r,
                     "max_trades_per_day": self.max_trades_per_day,
@@ -430,7 +479,13 @@ class RiskGovernor:
             "healthy": self.healthy,
             "state_store_ok": self._state_store_ok,
             "blocking_reason": self.last_verdict[1] if self.last_verdict else None,
+            "entries_not_before": self._entries_not_before_iso(),
         }
+
+    def _entries_not_before_iso(self) -> str | None:
+        """The scheduled start while it is still ahead (None once reached or when unset)."""
+        at = self.entries_not_before
+        return at.isoformat() if at is not None and self.clock.now() < at else None
 
     # ------------------------------------------------------------------
     # background tasks
@@ -443,9 +498,15 @@ class RiskGovernor:
                 logger.exception("Portfolio drawdown check failed")
             try:
                 allowed, reason = await self.check(None)
-                if not allowed and reason and self._should_alert(reason):
+                waiting = bool(reason) and reason.startswith("scheduled_start")
+                if not allowed and reason and not waiting and self._should_alert(reason):
                     logger.warning("Periodic risk check failed: %s", reason)
                     await self._send_alert(f"Risk check failed\n{reason}")
+                if self._start_was_pending and self.scheduled_start_pending() is None:
+                    # Said once, by the process that was waiting when the time arrived.
+                    self._start_was_pending = False
+                    logger.warning("Scheduled start reached: entries are open")
+                    await self._send_alert("Scheduled start reached: the bot now takes new entries")
             except Exception:
                 logger.exception("Periodic risk check error")
             await asyncio.sleep(self.check_interval)
