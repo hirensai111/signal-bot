@@ -16,6 +16,11 @@ from typing import Any
 IST = timezone(timedelta(hours=5, minutes=30))
 OFFLINE_AFTER = timedelta(minutes=5)
 UNPROTECTED_AFTER = timedelta(minutes=2)
+# A bot that restarts (a server update) passes through "starting" for a moment. A
+# fault is only news once it has lasted this long, and "working again" only after a
+# fault that was told.
+TROUBLE_AFTER = timedelta(minutes=3)
+TROUBLE = ("halted", "failed", "degraded")
 MAX_PER_KIND = 4  # a bot that reports dozens of "new" trades at once has been reset
 KEEP_IDS = 800
 
@@ -326,6 +331,8 @@ def _bot_events(
         "unprotected_told": [],
     }
     if was is None:
+        if mode in TROUBLE:
+            state["trouble_since"], state["trouble_told"] = at, False
         return events, state  # the first look only records
 
     if was.get("offline_told") and not was.get("unseeded"):
@@ -340,9 +347,20 @@ def _bot_events(
     if was.get("unseeded"):
         return events, state  # first time its trades can be read: record them
     old_mode = str(was.get("mode") or mode)
-    if old_mode != mode:
+    if mode in TROUBLE:
+        # time the fault from when it began, whichever kind of fault it turns into
+        since = (_ts(was.get("trouble_since")) if old_mode in TROUBLE else None) or now
+        state["trouble_since"] = since.isoformat()
+        state["trouble_told"] = bool(was.get("trouble_told")) and old_mode in TROUBLE
+        if not state["trouble_told"] and now - since >= TROUBLE_AFTER:
+            state["trouble_told"] = True
+            told = _state_event(bot, "running", mode)
+            if told:
+                event(f"{mode}:{since.isoformat()}", told[0], told[1], told[2], True, bot_route)
+    elif old_mode != mode:
         told = _state_event(bot, old_mode, mode)
-        if told:
+        # "working again" is only said about a fault the owner was told of
+        if told and not (told[0] == "bot_recovered" and not was.get("trouble_told")):
             event(f"{mode}:{at}", told[0], told[1], told[2], True, bot_route)
 
     seen = set(was.get("open") or [])

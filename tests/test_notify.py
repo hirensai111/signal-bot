@@ -221,24 +221,62 @@ def test_signals_not_taken_are_told_apart():
             "Live is trading again",
         ),
         ({"state": "waiting"}, {"state": "running"}, "bot_started", "Live has started trading"),
-        (
-            {"state": "running"},
-            {
-                "state": "halted",
-                "text": "Paused by a safety check",
-                "reason": "It lost its live connection to the exchange.",
-            },
-            "bot_halted",
-            "Live: paused by a safety check",
-        ),
-        ({"state": "running"}, {"state": "failed"}, "bot_problem", "Live is not working"),
-        ({"state": "degraded"}, {"state": "running"}, "bot_recovered", "Live is working again"),
     ],
 )
 def test_a_change_of_state_is_safety_news(before, after, kind, title):
     [event], _ = _then(_overview(_bot(state=before)), _overview(_bot(state=after)))
     assert (event.kind, event.title) == (kind, title)
     assert event.safety and event.route == {"kind": "bot", "bot": 1}
+
+
+def test_a_fault_is_news_only_once_it_has_lasted_and_recovery_only_after_a_told_fault():
+    lost = {
+        "state": "halted",
+        "text": "Paused by a safety check",
+        "reason": "It lost its live connection to the exchange.",
+    }
+    _, state = detect(None, _overview(), NOON)
+    events, state = detect(state, _overview(_bot(state=lost)), NOON + timedelta(seconds=30))
+    assert events == []
+    events, state = detect(
+        state, _overview(_bot(state={"state": "failed"})), NOON + timedelta(minutes=2)
+    )
+    assert events == []  # still under three minutes, whatever kind of fault it is now
+    events, state = detect(
+        state, _overview(_bot(state={"state": "failed"})), NOON + timedelta(minutes=4)
+    )
+    assert [(e.kind, e.title, e.safety) for e in events] == [
+        ("bot_problem", "Live is not working", True)
+    ]
+    assert (
+        detect(state, _overview(_bot(state={"state": "failed"})), NOON + timedelta(minutes=9))[0]
+        == []
+    )
+    events, state = detect(state, _overview(), NOON + timedelta(minutes=10))
+    assert [(e.kind, e.title) for e in events] == [("bot_recovered", "Live is working again")]
+
+    held = detect(state, _overview(_bot(state=lost)), NOON + timedelta(minutes=20))[1]
+    events, _ = detect(held, _overview(_bot(state=lost)), NOON + timedelta(minutes=24))
+    assert [(e.kind, e.title) for e in events] == [("bot_halted", "Live: paused by a safety check")]
+    assert events[0].body.startswith("It lost its live connection to the exchange.")
+
+
+def test_a_bot_restarting_during_a_server_update_says_nothing():
+    starting = _overview(_bot(state={"state": "degraded", "text": "Has a problem"}))
+    # the notifier's first look finds it starting up, and a minute later it is running
+    _, state = detect(None, starting, NOON)
+    assert detect(state, _overview(), NOON + timedelta(minutes=1))[0] == []
+    # the same while the notifier was already watching: down for a moment, starting, up
+    _, state = detect(None, _overview(), NOON)
+    down = _overview({"n": 1, "name": "Live (Old H)", "kind": "live", "online": False})
+    events, state = detect(state, down, NOON + timedelta(seconds=20))
+    more, state = detect(state, starting, NOON + timedelta(seconds=50))
+    last, state = detect(state, _overview(), NOON + timedelta(seconds=110))
+    assert events + more + last == []
+    # but a bot found in trouble at the first look that stays so is reported
+    _, state = detect(None, starting, NOON)
+    events, _ = detect(state, starting, NOON + timedelta(minutes=3, seconds=1))
+    assert [e.title for e in events] == ["Live has a problem"]
 
 
 def test_state_changes_that_are_not_news():
