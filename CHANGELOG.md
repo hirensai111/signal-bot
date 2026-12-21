@@ -27,6 +27,19 @@ strategy at 1%, replacing the +1.5R bot.
   win/loss runs, results by coin and by month, a "Lately" list on Home, and "so far"
   figures on open positions. Alerts name the bot they are about, and the always-on
   heartbeat no longer counts as an issue.
+- **Notifications for the iPhone app** (`signal_bot/notify`, compose service `notifier`).
+  It watches the bots through the phone service and sends through Apple's push service:
+  trades opened and closed on the real-money bot (entry, stop, risk; result and how it
+  closed), orders not filled, any bot stopped, restarted, paused, started or not
+  answering for 5 minutes, a trade without its stop for 2 minutes, critical alerts,
+  and a daily summary. Each phone sets what it gets in the app; quiet hours hold trade
+  news for one notification afterwards, never safety news. A tap opens the trade,
+  position or bot. Everything sent is kept in an inbox in the app (the bell on Home),
+  which also works without push. The first look at a bot only records, so starting the
+  service never floods the phone. Apple's key is a file in `secrets/apns/` that only
+  this service reads; the phone service still holds no secret and forwards the app's
+  `/api/notify/...` requests. See docs/deployment.md, "Notifications". New dependency:
+  `httpx[http2]` (Apple's service is HTTP/2 only).
 - **Decisions and "closest to a trade", from the bot to the iPhone app.** `/api/status`
   now lists every signal the strategy saw (`decisions`: taken or refused, the rule that
   refused it, the 4h close it was decided at) and, under `trend.watch`, each coin's last
@@ -82,6 +95,11 @@ strategy at 1%, replacing the +1.5R bot.
   database and paper checkpoint, empties both, and starts a fresh $5,000 account.
 
 ### Fixed
+- **iPhone app: an empty band above the balance, and zero shown as a gain.** Home now
+  draws its own top row (name, inbox bell, status) instead of an empty system title
+  bar, and the other tabs use the compact bar title. A change of nothing is neutral
+  (no arrow, no green), a flat chart line is grey, and a bot on a planned pause shows
+  as "paused" rather than as two issues.
 - **A pause after a run of losses was reported as a drawdown halt.** The cooling-off
   pause opened the `portfolio_drawdown` breaker with "drawdown 4.5% >= halt 20%", in
   the control room, Telegram and the phone app. It now opens its own breaker,

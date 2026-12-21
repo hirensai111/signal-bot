@@ -6,6 +6,7 @@ Settings (environment):
   PHONE_USD_INR           rupees per dollar (default 85, Delta India's fixed rate)
   PHONE_ALERTMANAGER_URL  e.g. http://alertmanager:9093 (optional: shows firing alerts)
   PHONE_CANDLES_URL       public candle source (default https://api.india.delta.exchange)
+  PHONE_NOTIFIER_URL      e.g. http://notifier:8080 (optional: the app's notifications)
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ async def _main() -> None:
         usd_inr=float(os.environ.get("PHONE_USD_INR", "85")),
         alertmanager_url=os.environ.get("PHONE_ALERTMANAGER_URL", ""),
         candles_url=os.environ.get("PHONE_CANDLES_URL", "https://api.india.delta.exchange"),
+        notifier_url=os.environ.get("PHONE_NOTIFIER_URL", ""),
         host=os.environ.get("PHONE_HOST", "127.0.0.1"),
         port=int(os.environ.get("PHONE_PORT", "8090")),
     )

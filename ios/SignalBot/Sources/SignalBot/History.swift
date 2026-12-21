@@ -35,6 +35,7 @@ struct HistoryScreen: View {
             }
         }
         .navigationTitle("History")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { UpdatedClock() } }
         .onAppear {
             // open on the real-money bot once it has trades to show
@@ -72,7 +73,7 @@ struct HistoryScreen: View {
                         .font(Typo.small).foregroundStyle(Theme.muted)
                 }
                 Spacer(minLength: 8)
-                ChangePill(text: Money.r(s.totalR), up: s.totalR >= 0)
+                ChangePill(text: Money.r(s.totalR), value: s.totalR)
             }
             GeometryReader { g in
                 HStack(spacing: 2) {
@@ -297,7 +298,7 @@ struct TradeScreen: View {
                 MoneyText(usd: t.money, size: .figure, signed: true)
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 4) {
-                    if let r = t.r { ChangePill(text: Money.r(r), up: r >= 0) }
+                    if let r = t.r { ChangePill(text: Money.r(r), value: r) }
                     if let pct = t.pct {
                         Text("\(Money.pct(pct)) price move").font(Typo.small).foregroundStyle(Theme.muted).monospacedDigit()
                     }

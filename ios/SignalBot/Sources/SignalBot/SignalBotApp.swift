@@ -1,11 +1,13 @@
 import SignalCore
 import SwiftUI
 import UIKit
+import UserNotifications
 
 /// Signal Bot for iPhone: every bot, natively, from the server's phone service
 /// (signal_bot/phone) over Tailscale.
 @main
 struct SignalBotApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = Store()
 
     init() {
@@ -16,6 +18,10 @@ struct SignalBotApp: App {
         switches.selectedSegmentTintColor = UIColor(Theme.text)
         switches.setTitleTextAttributes([.foregroundColor: UIColor(Theme.muted)], for: .normal)
         switches.setTitleTextAttributes([.foregroundColor: UIColor(Theme.bg)], for: .selected)
+        // Page titles in the bar are always the app's text colour on its dark background.
+        let bar = UINavigationBar.appearance()
+        bar.titleTextAttributes = [.foregroundColor: UIColor(Theme.text)]
+        bar.largeTitleTextAttributes = [.foregroundColor: UIColor(Theme.text)]
     }
 
     var body: some Scene {
@@ -45,6 +51,46 @@ enum Route: Hashable {
     case calendar
     case decisions(Int)
     case watch(Int)
+    case inbox
+    case notifications
+}
+
+/// The part of the app iOS talks to about notifications: the device's address for
+/// Apple's push service, and which notification was tapped. It hands both to the Store.
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    /// Set by the app once its Store exists.
+    static var onToken: ((Result<String, Error>) -> Void)?
+    static var onOpen: ((NotifyRoute) -> Void)?
+    /// A notification tapped before the app had finished starting.
+    static var waiting: NotifyRoute?
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        Self.onToken?(.success(deviceToken.map { String(format: "%02x", $0) }.joined()))
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        Self.onToken?(.failure(error))
+    }
+
+    /// Show a notification even while the app is open.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    /// A tap on a notification opens the page it is about.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let route = NotifyRoute(payload: response.notification.request.content.userInfo["route"]) ?? NotifyRoute(kind: "inbox")
+        if let open = Self.onOpen { open(route) } else { Self.waiting = route }
+        completionHandler()
+    }
 }
 
 struct RootView: View {
@@ -65,10 +111,24 @@ struct RootView: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .sheet(isPresented: $store.showSettings) { SettingsView() }
-        .onAppear { store.startPolling() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { store.startPolling() } else { store.stopPolling() }
+        .onAppear {
+            store.startPolling()
+            AppDelegate.onToken = { result in Task { @MainActor in await store.pushRegistered(result) } }
+            AppDelegate.onOpen = { route in Task { @MainActor in store.open(route) } }
+            if let route = AppDelegate.waiting {
+                AppDelegate.waiting = nil
+                store.open(route)
+            }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                store.startPolling()
+                Task { await store.checkPush() }
+            } else {
+                store.stopPolling()
+            }
+        }
+        .task { await store.checkPush() }
     }
 }
 
@@ -77,7 +137,7 @@ struct MainTabs: View {
 
     var body: some View {
         TabView(selection: $store.tab) {
-            screen { HomeScreen() }
+            screen(path: $store.homePath) { HomeScreen() }
                 .tabItem { Label("Home", systemImage: "house") }.tag(Tab.home)
             screen { PositionsScreen() }
                 .tabItem { Label("Positions", systemImage: "square.stack.3d.up") }.tag(Tab.positions)
@@ -94,22 +154,33 @@ struct MainTabs: View {
         .toolbarBackground(.visible, for: .tabBar)
     }
 
-    private func screen<V: View>(@ViewBuilder _ content: () -> V) -> some View {
-        NavigationStack {
-            content()
-                .navigationDestination(for: Route.self) { route in
-                    switch route {
-                    case .bot(let n): BotScreen(n: n)
-                    case .position(let bot, let id): PositionScreen(botN: bot, positionID: id)
-                    case .trade(let bot, let id): TradeScreen(botN: bot, tradeID: id)
-                    case .compare: CompareScreen()
-                    case .calendar: CalendarScreen()
-                    case .decisions(let n): DecisionsScreen(n: n)
-                    case .watch(let n): WatchScreen(n: n)
-                    }
-                }
-                .toolbarBackground(Theme.bg, for: .navigationBar)
-                .toolbarBackground(.visible, for: .navigationBar)
+    /// One tab: its own stack of pages. Home's stack can be set from outside (`path`), so
+    /// a tapped notification can open the page it is about.
+    private func screen<V: View>(path: Binding<[Route]>? = nil, @ViewBuilder _ content: () -> V) -> some View {
+        let pages = content()
+            .navigationDestination(for: Route.self) { route in destination(route) }
+            .toolbarBackground(Theme.bg, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+        return Group {
+            if let path {
+                NavigationStack(path: path) { pages }
+            } else {
+                NavigationStack { pages }
+            }
+        }
+    }
+
+    @ViewBuilder private func destination(_ route: Route) -> some View {
+        switch route {
+        case .bot(let n): BotScreen(n: n)
+        case .position(let bot, let id): PositionScreen(botN: bot, positionID: id)
+        case .trade(let bot, let id): TradeScreen(botN: bot, tradeID: id)
+        case .compare: CompareScreen()
+        case .calendar: CalendarScreen()
+        case .decisions(let n): DecisionsScreen(n: n)
+        case .watch(let n): WatchScreen(n: n)
+        case .inbox: InboxScreen()
+        case .notifications: NotificationsScreen()
         }
     }
 }

@@ -108,6 +108,10 @@ public struct Bot: Decodable, Sendable, Identifiable {
     public var isLive: Bool { kind == "live" }
     public var stateName: String { state?.state ?? "offline" }
     public var stateText: String { state?.text ?? "Not reachable" }
+    /// Holding new trades back by its own rule, for a set time (the pause after a run of
+    /// losses). That is the bot working as designed, not a fault.
+    public var isPlannedPause: Bool { stateName == "halted" && state?.until != nil }
+
     /// The state in a word or two, for the narrow space of a list row.
     public var stateShort: String {
         switch stateName {
@@ -465,5 +469,116 @@ public enum Decoding {
 
     public static func candles(_ data: Data) throws -> CandleReply {
         try JSONDecoder().decode(CandleReply.self, from: data)
+    }
+}
+
+// MARK: - Notifications (the server's notifier, reached through /api/notify)
+
+/// Where a notification leads when it is tapped.
+public struct NotifyRoute: Decodable, Sendable, Equatable, Hashable {
+    /// trade, position, bot, decisions, inbox, health or home.
+    public var kind: String?
+    public var bot: Int?
+    public var id: String?
+
+    public init(kind: String?, bot: Int? = nil, id: String? = nil) {
+        self.kind = kind
+        self.bot = bot
+        self.id = id
+    }
+
+    /// From a push notification's own data (`userInfo["route"]`).
+    public init?(payload: Any?) {
+        guard let dict = payload as? [String: Any], let kind = dict["kind"] as? String else { return nil }
+        self.kind = kind
+        bot = (dict["bot"] as? Int) ?? (dict["bot"] as? NSNumber)?.intValue
+        id = dict["id"] as? String
+    }
+}
+
+/// One notification the server sent, as the app's inbox lists it.
+public struct NotifyEvent: Decodable, Sendable, Identifiable, Hashable {
+    public var id: String
+    public var kind: String?
+    public var bot: Int?
+    public var title: String?
+    public var body: String?
+    public var at: String?
+    public var safety: Bool?
+    public var route: NotifyRoute?
+
+    public var isSafety: Bool { safety ?? false }
+}
+
+/// What this phone wants to be told. The same names and defaults as the server's.
+public struct NotifyPrefs: Codable, Sendable, Equatable {
+    public var liveOpened = true
+    public var liveClosed = true
+    public var liveMissed = true
+    public var livePassed = false
+    public var paperTrades = false
+    public var dailySummary = true
+    public var summaryTime = "21:00"
+    public var quiet = true
+    public var quietFrom = "23:00"
+    public var quietTo = "07:00"
+
+    enum CodingKeys: String, CodingKey {
+        case liveOpened = "live_opened", liveClosed = "live_closed", liveMissed = "live_missed"
+        case livePassed = "live_passed", paperTrades = "paper_trades", dailySummary = "daily_summary"
+        case summaryTime = "summary_time", quiet, quietFrom = "quiet_from", quietTo = "quiet_to"
+    }
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = NotifyPrefs()
+        liveOpened = try c.decodeIfPresent(Bool.self, forKey: .liveOpened) ?? d.liveOpened
+        liveClosed = try c.decodeIfPresent(Bool.self, forKey: .liveClosed) ?? d.liveClosed
+        liveMissed = try c.decodeIfPresent(Bool.self, forKey: .liveMissed) ?? d.liveMissed
+        livePassed = try c.decodeIfPresent(Bool.self, forKey: .livePassed) ?? d.livePassed
+        paperTrades = try c.decodeIfPresent(Bool.self, forKey: .paperTrades) ?? d.paperTrades
+        dailySummary = try c.decodeIfPresent(Bool.self, forKey: .dailySummary) ?? d.dailySummary
+        summaryTime = try c.decodeIfPresent(String.self, forKey: .summaryTime) ?? d.summaryTime
+        quiet = try c.decodeIfPresent(Bool.self, forKey: .quiet) ?? d.quiet
+        quietFrom = try c.decodeIfPresent(String.self, forKey: .quietFrom) ?? d.quietFrom
+        quietTo = try c.decodeIfPresent(String.self, forKey: .quietTo) ?? d.quietTo
+    }
+}
+
+/// Any answer from the notifier: each request fills the parts it is about.
+public struct NotifyReply: Decodable, Sendable {
+    public var prefs: NotifyPrefs?
+    /// The server has Apple's push key, so it can send.
+    public var configured: Bool?
+    public var devices: Int?
+    public var lastError: String?
+    public var events: [NotifyEvent]?
+    public var ok: Bool?
+    public var reason: String?
+    public var error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case prefs, configured, devices, lastError = "last_error", events, ok, reason, error
+    }
+}
+
+extension Decoding {
+    public static func notify(_ data: Data) throws -> NotifyReply {
+        try JSONDecoder().decode(NotifyReply.self, from: data)
+    }
+}
+
+extension Clock {
+    /// "21:00" as hours and minutes, or nil if it is not a time of day.
+    public static func clockParts(_ text: String) -> (hour: Int, minute: Int)? {
+        let parts = text.split(separator: ":").compactMap { Int($0) }
+        guard parts.count == 2, (0..<24).contains(parts[0]), (0..<60).contains(parts[1]) else { return nil }
+        return (parts[0], parts[1])
+    }
+
+    public static func clockText(hour: Int, minute: Int) -> String {
+        String(format: "%02d:%02d", hour, minute)
     }
 }

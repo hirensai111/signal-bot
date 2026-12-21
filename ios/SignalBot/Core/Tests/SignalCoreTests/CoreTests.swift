@@ -321,8 +321,11 @@ private func trade(_ coin: String = "SOLUSD", pnl: Double, r: Double? = nil, clo
         // a server from before the reasons were sentences sends the check's name
         let old = try Decoding.overview(Data(#"{"bots":[{"n":1,"name":"Live (Old H)","state":{"state":"halted","reason":"portfolio_drawdown"}}]}"#.utf8))
         #expect(old.bot(1)?.state?.sentence == "Safety check: portfolio drawdown." && old.bot(1)?.shortTitle == "Live")
-        #expect(o.problems.count == 1 && o.heartbeat?.name == "Watchdog" && Insights.problemCount(o) == 2)
+        #expect(o.problems.count == 1 && o.heartbeat?.name == "Watchdog")
         #expect(o.problems.first?.botN == 3)
+        // a planned pause is not a problem; a restart alert about that bot still is
+        #expect(o.bot(3)?.isPlannedPause == true)
+        #expect(Insights.attention(o) == Insights.Attention(problems: 1, paused: 1))
     }
 }
 
@@ -437,6 +440,84 @@ private func trade(_ coin: String = "SOLUSD", pnl: Double, r: Double? = nil, clo
         // a bot that reports neither yet
         let old = try #require(try Decoding.overview(Data(#"{"bots":[{"n":1}]}"#.utf8)).bot(1))
         #expect(old.decisions == nil && old.watch == nil)
+    }
+}
+
+@Suite struct NeedsALook {
+    private func overview(_ bots: String, alerts: String = "[]") throws -> Overview {
+        try Decoding.overview(Data(#"{"bots":[\#(bots)],"alerts":\#(alerts)}"#.utf8))
+    }
+
+    private let paused = #"{"n":3,"online":true,"state":{"state":"halted","text":"Paused after 7 losses in a row","until":"2026-12-22T13:26:00+00:00"}}"#
+    private let running = #"{"n":2,"online":true,"state":{"state":"running","text":"Running"}}"#
+
+    @Test func aPlannedPauseAndItsOwnAlertAreNotProblems() throws {
+        let o = try overview("\(running),\(paused)", alerts: #"[{"name":"TaskOrBreakerOpen","bot":"Third","bot_n":3,"severity":"warning"},{"name":"Watchdog","severity":"none","heartbeat":true}]"#)
+        #expect(Insights.attention(o) == Insights.Attention(problems: 0, paused: 1))
+        #expect(Insights.problemCount(o) == 0)
+        #expect(Insights.isPauseAlert(try #require(o.problems.first), o))
+    }
+
+    @Test func realFaultsStillCount() throws {
+        let halted = #"{"n":4,"online":true,"state":{"state":"halted","text":"Paused by a safety check","reason":"It lost its live connection to the exchange."}}"#
+        let offline = #"{"n":5,"online":false,"state":{"state":"offline","text":"Not reachable"}}"#
+        let alerts = #"[{"name":"TaskOrBreakerOpen","bot_n":4},{"name":"TaskOrBreakerOpen","bot_n":3},{"name":"DiskFull"}]"#
+        let o = try overview("\(running),\(paused),\(halted),\(offline)", alerts: alerts)
+        // two broken bots, the breaker alert of the one that is not on a planned pause, the disk
+        #expect(Insights.attention(o) == Insights.Attention(problems: 4, paused: 1))
+        #expect(try overview(running).bot(2)?.isPlannedPause == false)
+        #expect(Insights.attention(try overview(running)) == Insights.Attention(problems: 0, paused: 0))
+    }
+}
+
+@Suite struct Notifications {
+    @Test func theInboxAndSettingsDecodeAsTheServerSendsThem() throws {
+        let json = #"""
+        {"events": [
+           {"id": "trade_closed:1:abc", "kind": "trade_closed", "bot": 1, "bot_kind": "live", "title": "Live closed XRP long: +₹1,714",
+            "body": "Target reached after 8 hours. +1.50R (+$20.17).", "at": "2027-01-12T06:30:00+00:00", "safety": false,
+            "route": {"kind": "trade", "bot": 1, "id": "abc"}},
+           {"id": "bot_stopped:2:x", "kind": "bot_stopped", "bot": 2, "title": "Main was stopped", "body": "…", "at": "2027-01-12T06:00:00+00:00",
+            "safety": true, "route": {"kind": "bot", "bot": 2}},
+           {"kind": "no id, so it is dropped"}],
+         "configured": false, "devices": 1, "last_error": null,
+         "prefs": {"live_opened": true, "live_closed": false, "paper_trades": true, "summary_time": "07:05", "quiet": false, "something_new": 1}}
+        """#
+        let reply = try Decoding.notify(Data(json.utf8))
+        let events = try #require(reply.events)
+        #expect(events.map(\.id) == ["trade_closed:1:abc", "bot_stopped:2:x"])
+        #expect(events[0].route == NotifyRoute(kind: "trade", bot: 1, id: "abc") && !events[0].isSafety)
+        #expect(events[1].isSafety && events[1].route?.id == nil)
+        #expect(reply.configured == false && reply.devices == 1 && reply.lastError == nil)
+        let prefs = try #require(reply.prefs)
+        // what the server sent, and the defaults for what it left out
+        #expect(!prefs.liveClosed && prefs.paperTrades && prefs.summaryTime == "07:05" && !prefs.quiet)
+        #expect(prefs.liveOpened && prefs.liveMissed && !prefs.livePassed && prefs.dailySummary && prefs.quietFrom == "23:00")
+    }
+
+    @Test func settingsGoBackToTheServerUnderItsNames() throws {
+        var prefs = NotifyPrefs()
+        prefs.livePassed = true
+        prefs.quietTo = "06:30"
+        let sent = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(prefs)) as? [String: Any])
+        #expect(Set(sent.keys) == ["live_opened", "live_closed", "live_missed", "live_passed", "paper_trades",
+                                   "daily_summary", "summary_time", "quiet", "quiet_from", "quiet_to"])
+        #expect(sent["live_passed"] as? Bool == true && sent["quiet_to"] as? String == "06:30")
+        #expect(try JSONDecoder().decode(NotifyPrefs.self, from: JSONEncoder().encode(prefs)) == prefs)
+        #expect(try JSONDecoder().decode(NotifyPrefs.self, from: Data("{}".utf8)) == NotifyPrefs())
+    }
+
+    @Test func aTappedNotificationSaysWhereToGo() {
+        let route = NotifyRoute(payload: ["kind": "position", "bot": 1, "id": "ord-1"])
+        #expect(route == NotifyRoute(kind: "position", bot: 1, id: "ord-1"))
+        #expect(NotifyRoute(payload: ["kind": "bot", "bot": NSNumber(value: 3)])?.bot == 3)
+        #expect(NotifyRoute(payload: ["bot": 1]) == nil && NotifyRoute(payload: nil) == nil && NotifyRoute(payload: "x") == nil)
+    }
+
+    @Test func timesOfDay() {
+        #expect(Clock.clockParts("21:00")?.hour == 21 && Clock.clockParts("07:05")?.minute == 5)
+        #expect(Clock.clockParts("24:00") == nil && Clock.clockParts("7") == nil && Clock.clockParts("ab:cd") == nil)
+        #expect(Clock.clockText(hour: 7, minute: 5) == "07:05")
     }
 }
 

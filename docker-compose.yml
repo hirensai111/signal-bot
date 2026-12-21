@@ -235,8 +235,35 @@ services:
       PHONE_BOTS: ${PHONE_BOTS:-1|Live (Old H)|live|http://bot-live:8080; 2|Main|paper|http://bot:8080; 3|Third|paper|http://bot-tp2:8080; 4|Pause + H|paper|http://bot-tp:8080; 5|Binance demo|demo|http://bot-bn:8080}
       PHONE_USD_INR: ${PHONE_USD_INR:-85}
       PHONE_ALERTMANAGER_URL: http://alertmanager:9093
+      PHONE_NOTIFIER_URL: http://notifier:8080
       LOG_FORMAT: json
     ports: ["127.0.0.1:8090:8080"]
+    restart: unless-stopped
+    logging: *logging
+
+  # Notifications for the iPhone app: watches the bots through the phone service and
+  # sends what changed through Apple's push service.  It is the only service that holds
+  # Apple's push key, read from ./secrets/apns (a file you put there; see
+  # docs/deployment.md, "Notifications").  It has none of the bots' secrets and is not
+  # published: the app reaches it through the phone service.  Without the key it still
+  # runs and fills the app's inbox.
+  notifier:
+    image: signal-bot:${SIGNAL_BOT_COMMIT:-local}
+    pull_policy: never  # built by the "bot" service (docker compose build bot)
+    command: ["signal-bot-notify"]
+    environment:
+      NOTIFY_HOST: 0.0.0.0
+      NOTIFY_PORT: "8080"
+      NOTIFY_OVERVIEW_URL: http://phone:8080/api/overview
+      NOTIFY_STATE: /home/bot/data/notify.json
+      APNS_KEY_DIR: /run/apns
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_TOPIC: ${APNS_TOPIC:-com.signalbot.phone}
+      LOG_FORMAT: json
+    volumes:
+      - notifier-data:/home/bot/data
+      - ./secrets/apns:/run/apns:ro
     restart: unless-stopped
     logging: *logging
 
@@ -351,6 +378,7 @@ services:
     logging: *logging
 
 volumes:
+  notifier-data:
   pgdata:
   botdata:
   botdata-tp:

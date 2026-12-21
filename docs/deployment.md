@@ -502,6 +502,64 @@ What each screen shows and where it comes from:
   be fetched the rest of the screen still works.
 - **Alerts firing now** are the same alerts Telegram receives, read from Alertmanager.
 
+## Notifications (iPhone app)
+
+The `notifier` service watches the bots through the phone service and sends what
+changed to the iPhone app through Apple's push service: trades opened and closed on the
+real-money bot, any bot stopped, paused or not answering, a trade left without its stop,
+critical alerts, and a daily summary. Each phone chooses what it gets in the app
+(Control, then Notifications). Everything sent is also listed in the app's inbox (the
+bell on Home), which works even before the steps below.
+
+| | |
+|---|---|
+| Service | `notifier` (always on), image `signal-bot`, command `signal-bot-notify`; not published, the app reaches it through the phone service (`/api/notify/...`) |
+| Reads | the phone service's overview every 20 seconds |
+| Keeps | `notify.json` in the `notifier-data` volume: what it has already told, the registered phones and their settings, the inbox |
+| Secret | Apple's push key file, in `secrets/apns/` (never in `.env`, never in git). It has none of the bots' secrets |
+| Sends to | `api.push.apple.com` (and Apple's sandbox for a development build), outbound only. The notification text passes through Apple |
+
+**Set it up once** (needs a paid Apple developer account):
+
+1. At developer.apple.com, open *Certificates, Identifiers & Profiles*, then *Keys*.
+   Add a key, tick **Apple Push Notifications service (APNs)**, and download it. The
+   file is named `AuthKey_<KEY ID>.p8` and can be downloaded only once. Note your
+   **Team ID** (*Membership details*).
+2. Put the file on the server and let the service's user read it:
+
+   ```bash
+   cd /opt/signal-bot
+   sudo mkdir -p secrets/apns
+   sudo cp /path/to/AuthKey_XXXXXXXXXX.p8 secrets/apns/
+   sudo chown -R 10001:10001 secrets/apns && sudo chmod 400 secrets/apns/*.p8
+   ```
+3. Add your Team ID to `.env` (the key's id is read from the file name; set
+   `APNS_KEY_ID` only if you renamed the file):
+
+   ```bash
+   APNS_TEAM_ID=XXXXXXXXXX
+   ```
+4. Start it and check it found the key:
+
+   ```bash
+   sudo docker compose up -d notifier phone
+   sudo docker compose logs --tail 5 notifier     # "... (push set up, 0 phones)"
+   ```
+5. In the app: Control, Notifications, *Turn on notifications*, then *Send a test
+   notification*.
+
+If the log says `Push is not set up`, it names what is missing (no key file, no team
+id, or a key it cannot read). The service still runs and fills the inbox.
+
+**If the app says it can't get notifications:** Apple registers a phone only when the
+app was installed with the push permission (`aps-environment`, in
+`ios/SignalBot/SignalBot.entitlements`, which the build includes). An install tool that
+strips it, or an App ID without the Push Notifications capability, gives that message;
+the Notifications page shows Apple's own reason.
+
+**Quiet hours** hold ordinary trade news and send it as one notification when they end.
+Stops, pauses, a bot not answering and unprotected trades are never held.
+
 ## Access and permissions
 
 - **Nothing public.** Every port is bound to `127.0.0.1`. `tailscale serve` makes

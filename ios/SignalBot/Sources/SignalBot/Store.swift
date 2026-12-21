@@ -2,6 +2,8 @@ import Foundation
 import Security
 import SignalCore
 import SwiftUI
+import UIKit
+import UserNotifications
 
 /// Talks to the server's phone service and holds what the screens show.
 @MainActor
@@ -92,6 +94,7 @@ final class Store: ObservableObject {
             serverAnswered = true
             isLive = true
             Saved.store(data)
+            Task { await loadInbox() }
         } catch is DecodingError {
             serverAnswered = true
             lastError = "Something answered at this address, but not the phone app. Is the port right (8447)?"
@@ -225,6 +228,169 @@ final class Store: ObservableObject {
         }
         await refresh()
         return out
+    }
+
+    // MARK: Notifications
+
+    enum PushState: Equatable {
+        /// Not looked at yet.
+        case unknown
+        /// Never asked for.
+        case off
+        /// Switched off for this app in iPhone Settings.
+        case denied
+        case registering
+        /// Apple gave this iPhone an address and the server has it.
+        case on
+        /// Apple would not register this copy of the app.
+        case failed(String)
+    }
+
+    @Published var pushState: PushState = .unknown
+    @Published var notifyPrefs = NotifyPrefs()
+    /// The server has Apple's push key. Nil until the server has said.
+    @Published var notifyConfigured: Bool?
+    /// Something about notifications the user should read.
+    @Published var notifyNote: String?
+    @Published var inbox: [NotifyEvent] = []
+    /// False when the server has no notifier at all (before its update).
+    @Published var inboxAvailable: Bool?
+    @Published var inboxSeenAt: String = UserDefaults.standard.string(forKey: "inboxSeenAt") ?? "" {
+        didSet { UserDefaults.standard.set(inboxSeenAt, forKey: "inboxSeenAt") }
+    }
+    /// The pages open on the Home tab; set to open the page a notification is about.
+    @Published var homePath: [Route] = []
+    private var pushToken: String? = UserDefaults.standard.string(forKey: "pushToken")
+
+    var unread: Int { inbox.filter { ($0.at ?? "") > inboxSeenAt }.count }
+    var isRegistered: Bool { pushToken != nil }
+
+    func markInboxSeen() {
+        if let newest = inbox.first?.at, newest > inboxSeenAt { inboxSeenAt = newest }
+    }
+
+    /// One request to the server's notifier, through the phone service.
+    private func notify(_ method: String, _ what: String, query: [URLQueryItem] = [],
+                        body: [String: Any]? = nil) async -> (status: Int, reply: NotifyReply?) {
+        guard let url = endpoint("/api/notify/\(what)", query: query) else { return (0, nil) }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        guard let (data, response) = try? await session.data(for: request) else { return (0, nil) }
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, try? Decoding.notify(data))
+    }
+
+    func loadInbox() async {
+        let (status, reply) = await notify("GET", "inbox", query: [URLQueryItem(name: "limit", value: "80")])
+        if status == 200, let events = reply?.events {
+            inbox = events
+            inboxAvailable = true
+            notifyConfigured = reply?.configured
+        } else if status == 503 || status == 404 {
+            inboxAvailable = false
+        }
+    }
+
+    /// What iOS allows now. When it allows notifications, ask Apple for this iPhone's
+    /// address again: it can change, and the server needs the current one.
+    func checkPush() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .notDetermined:
+            pushState = .off
+        case .denied:
+            pushState = .denied
+        default:
+            if pushState != .on { pushState = .registering }
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    /// The user tapped "Turn on notifications": iOS asks them, then Apple is asked.
+    func enablePush() async {
+        let allowed = (try? await UNUserNotificationCenter.current()
+            .requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        if allowed {
+            pushState = .registering
+            UIApplication.shared.registerForRemoteNotifications()
+        } else {
+            pushState = .denied
+        }
+    }
+
+    /// Apple answered: an address for this iPhone, or why this copy of the app has none.
+    func pushRegistered(_ result: Result<String, Error>) async {
+        switch result {
+        case .failure(let error):
+            pushState = .failed(error.localizedDescription)
+        case .success(let token):
+            pushToken = token
+            UserDefaults.standard.set(token, forKey: "pushToken")
+            let (status, reply) = await notify("POST", "register", body: ["token": token])
+            pushState = .on
+            if status == 200, let reply {
+                notifyPrefs = reply.prefs ?? notifyPrefs
+                notifyConfigured = reply.configured
+                notifyNote = nil
+            } else if status == 503 || status == 404 {
+                inboxAvailable = false
+                notifyNote = "Your server does not send notifications yet. They start once it has the update."
+            } else {
+                notifyNote = reply?.error.map { "The server did not take this iPhone: \($0)." }
+                    ?? "The server could not be reached to register this iPhone. It is tried again when the app opens."
+            }
+        }
+    }
+
+    func savePrefs() async {
+        guard let token = pushToken, let data = try? JSONEncoder().encode(notifyPrefs),
+              let prefs = try? JSONSerialization.jsonObject(with: data) else { return }
+        let (status, reply) = await notify("PUT", "prefs", body: ["token": token, "prefs": prefs])
+        if status == 200, let saved = reply?.prefs {
+            if saved != notifyPrefs { notifyPrefs = saved }
+            notifyNote = nil
+        } else {
+            notifyNote = "These settings could not be saved on the server. Check the connection and change one again."
+        }
+    }
+
+    /// Asks the server for a test notification and says how it went.
+    func sendTest() async -> (ok: Bool, text: String) {
+        guard let token = pushToken else { return (false, "This iPhone is not registered yet.") }
+        let (status, reply) = await notify("POST", "test", body: ["token": token])
+        if status == 200, reply?.ok == true { return (true, "Sent. It should arrive within a few seconds.") }
+        if let reason = reply?.reason, !reason.isEmpty { return (false, "Not sent: \(reason).") }
+        return (false, reply?.error.map { "Not sent: \($0)." } ?? "The server did not answer.")
+    }
+
+    /// The page a notification is about, when it is a page (not a tab).
+    func page(for route: NotifyRoute) -> Route? {
+        switch route.kind {
+        case "trade": if let bot = route.bot, let id = route.id { return .trade(bot: bot, id: id) }
+        case "position": if let bot = route.bot, let id = route.id { return .position(bot: bot, id: id) }
+        case "bot": if let bot = route.bot { return .bot(bot) }
+        case "decisions": if let bot = route.bot { return .decisions(bot) }
+        case "inbox": return .inbox
+        default: break
+        }
+        return nil
+    }
+
+    /// Go where a tapped notification points.
+    func open(_ route: NotifyRoute) {
+        showSettings = false
+        if let page = page(for: route) {
+            tab = .home
+            homePath = [page]
+        } else if route.kind == "health" {
+            tab = .health
+        } else {
+            tab = .home
+            homePath = []
+        }
     }
 
     // MARK: Helpers

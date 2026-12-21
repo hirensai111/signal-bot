@@ -27,9 +27,10 @@ enum Theme {
     static let accent = hex(0xFFD400)
     static let accentInk = hex(0x141000)
 
+    /// Green for a gain, red for a loss, and plain for nothing either way.
     static func tone(_ v: Double?) -> Color {
-        guard let v else { return text }
-        return v >= 0 ? up : down
+        guard let v, abs(v) >= 0.005 else { return text }
+        return v > 0 ? up : down
     }
 
     /// One line colour per bot, for charts that draw several bots together. The colour
@@ -228,19 +229,27 @@ struct BotBadge: View {
     }
 }
 
+/// A change with its direction: up in green, down in red, and no arrow or colour
+/// when there is no change.
 struct ChangePill: View {
     let text: String
-    let up: Bool
+    /// The change itself; only its sign is used.
+    let value: Double?
+
+    private var flat: Bool { abs(value ?? 0) < 0.005 }
+    private var up: Bool { (value ?? 0) > 0 }
 
     var body: some View {
         HStack(spacing: 2) {
-            Image(systemName: up ? "chevron.up" : "chevron.down").font(.system(.caption2, weight: .heavy))
+            if !flat {
+                Image(systemName: up ? "chevron.up" : "chevron.down").font(.system(.caption2, weight: .heavy))
+            }
             Text(text).font(Typo.noteStrong).monospacedDigit()
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
-        .foregroundStyle(up ? Theme.up : Theme.down)
-        .background(up ? Theme.upBg : Theme.downBg, in: RoundedRectangle(cornerRadius: 5))
+        .foregroundStyle(flat ? Theme.muted : (up ? Theme.up : Theme.down))
+        .background(flat ? Theme.s2 : (up ? Theme.upBg : Theme.downBg), in: RoundedRectangle(cornerRadius: 5))
         .fixedSize()
     }
 }

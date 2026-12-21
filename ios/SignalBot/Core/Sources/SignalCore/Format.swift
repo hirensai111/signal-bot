@@ -52,7 +52,8 @@ public enum Money {
     public static func r(_ v: Double?) -> String {
         guard let v, v.isFinite else { return "—" }
         let text = String(format: "%.2f", abs(v))
-        return (v < 0 && text != "0.00" ? "−" : "+") + text + "R"
+        if text == "0.00" { return "0.00R" } // nothing either way carries no sign, like 0.00%
+        return (v < 0 ? "−" : "+") + text + "R"
     }
 
     static func prefix(_ v: Double, sign: Bool, isZero: Bool) -> String {
@@ -254,10 +255,30 @@ public enum Insights {
             .sorted { $0.coin < $1.coin }
     }
 
-    /// Bots not running normally plus firing alerts (the heartbeat is not a problem).
-    public static func problemCount(_ overview: Overview) -> Int {
-        overview.allBots.filter { $0.health != .ok }.count + overview.problems.count
+    /// What deserves a look, split in two: real problems, and bots on a planned pause.
+    public struct Attention: Sendable, Equatable {
+        /// Bots that are not working as they should, plus alerts that say so.
+        public var problems: Int
+        /// Bots holding trades back by their own rule until a set time.
+        public var paused: Int
     }
+
+    /// The alert a planned pause raises by itself ("a breaker is open") is the pause,
+    /// not a second problem.
+    public static func isPauseAlert(_ alert: Alert, _ overview: Overview) -> Bool {
+        guard alert.name == "TaskOrBreakerOpen", let n = alert.botN else { return false }
+        return overview.bot(n)?.isPlannedPause ?? false
+    }
+
+    public static func attention(_ overview: Overview) -> Attention {
+        let paused = overview.allBots.filter(\.isPlannedPause).count
+        let broken = overview.allBots.filter { $0.health != .ok && !$0.isPlannedPause }.count
+        let alerts = overview.problems.filter { !isPauseAlert($0, overview) }.count
+        return Attention(problems: broken + alerts, paused: paused)
+    }
+
+    /// Real problems only: a planned pause and the always-on heartbeat are not counted.
+    public static func problemCount(_ overview: Overview) -> Int { attention(overview).problems }
 
     public struct AuditRow: Sendable, Identifiable {
         public var bot: String

@@ -607,3 +607,44 @@ def test_phone_service_is_private_holds_no_secret_and_points_at_real_bots():
         host = b.url.split("//")[1].split(":")[0]
         assert host in services, f"{b.name} points at {host}, which is not a compose service"
     assert next(b for b in bots if b.kind == "live").url.startswith("http://bot-live:")
+
+
+def test_the_notifier_alone_holds_apples_key_and_is_not_published():
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    services = compose["services"]
+    notifier, phone = services["notifier"], services["phone"]
+    assert notifier["command"] == ["signal-bot-notify"] and notifier["restart"] == "unless-stopped"
+    assert "ports" not in notifier, "the app reaches the notifier through the phone service only"
+    assert "env_file" not in notifier, "the notifier must not get the bots' secrets"
+    env = notifier["environment"]
+    # it is told where the key file is; the key itself is never in the environment
+    assert (
+        env["APNS_KEY_DIR"] == "/run/apns" and "./secrets/apns:/run/apns:ro" in notifier["volumes"]
+    )
+    assert not any(
+        word in k for k in env for word in ("TOKEN", "SECRET", "PASSWORD", "DELTA", "BINANCE")
+    )
+    assert env["NOTIFY_OVERVIEW_URL"] == "http://phone:8080/api/overview"
+    assert phone["environment"]["PHONE_NOTIFIER_URL"] == f"http://notifier:{env['NOTIFY_PORT']}"
+    assert "notifier-data" in compose["volumes"]
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "secrets/" in ignored, "Apple's push key must never be committed"
+
+
+async def test_the_app_reaches_the_notifier_only_through_allowed_requests():
+    client = TestClient(TestServer(PhoneServer([LIVE]).app))
+    await client.start_server()
+    try:
+        # no notifier on this server: the app is told so
+        assert (await client.get("/api/notify/inbox")).status == 503
+        assert (await client.get("/api/notify/secrets")).status == 404
+        assert (await client.delete("/api/notify/inbox")).status == 404
+        assert (await client.get("/api/notify/register")).status == 404  # POST only
+    finally:
+        await client.close()
+    down = TestClient(TestServer(PhoneServer([LIVE], notifier_url="http://127.0.0.1:9").app))
+    await down.start_server()
+    try:
+        assert (await down.get("/api/notify/status")).status == 502
+    finally:
+        await down.close()

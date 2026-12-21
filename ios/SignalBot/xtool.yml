@@ -2,3 +2,4 @@ version: 1
 bundleID: com.signalbot.phone
 infoPath: Info.plist
 iconPath: Resources/AppIcon.png
+entitlementsPath: SignalBot.entitlements

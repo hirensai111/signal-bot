@@ -12,6 +12,9 @@ Endpoints
 ``GET  /api/candles``               candles for one coin (Delta India, public data);
                                    ``start``/``end`` (unix seconds) ask for a past window
 ``POST /api/bots/{n}/halt|resume``  passed to bot *n* (Bearer OPERATOR_TOKEN)
+``*    /api/notify/...``             passed to the notifier (register a phone, its
+                                   settings, the inbox); the notifier holds Apple's
+                                   push key, this service still holds no secret
 """
 
 from __future__ import annotations
@@ -47,6 +50,12 @@ SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,20}$")
 RESOLUTIONS = {"15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
 MAX_CANDLES = 500  # per request; a longer window is refused
 CANDLE_CACHE_SIZE = 200
+# what the app may ask of the notifier, and how
+NOTIFY_PATHS = {
+    "GET": {"status", "prefs", "inbox"},
+    "POST": {"register", "unregister", "test"},
+    "PUT": {"prefs"},
+}
 CACHE_SECONDS = 4.0
 
 
@@ -66,6 +75,7 @@ class PhoneServer:
         usd_inr: float = 85.0,
         alertmanager_url: str = "",
         candles_url: str = "https://api.india.delta.exchange",
+        notifier_url: str = "",
         host: str = "127.0.0.1",
         port: int = 8090,
         timeout: float = 5.0,
@@ -74,6 +84,7 @@ class PhoneServer:
         self.usd_inr = usd_inr
         self.alertmanager_url = alertmanager_url.rstrip("/")
         self.candles_url = candles_url.rstrip("/")
+        self.notifier_url = notifier_url.rstrip("/")
         self.host = host
         self.port = port
         self.timeout = aiohttp.ClientTimeout(total=timeout)
@@ -94,6 +105,7 @@ class PhoneServer:
                 web.get("/api/overview", self.overview),
                 web.get("/api/candles", self.candles),
                 web.post("/api/bots/{n}/{action}", self.control),
+                web.route("*", "/api/notify/{what}", self.notify),
                 web.get("/{name}", self.static),
             ]
         )
@@ -270,6 +282,34 @@ class PhoneServer:
             self._candles.pop(next(iter(self._candles)))  # oldest first
         self._candles[key] = (time.monotonic(), candles)
         return _json({"symbol": symbol, "resolution": resolution, "candles": candles})
+
+    # ------------------------------------------------------------------ notifications
+    async def notify(self, request: web.Request) -> web.Response:
+        """Pass the app's request to the notifier and its answer back, unchanged."""
+        what = request.match_info["what"]
+        if what not in NOTIFY_PATHS.get(request.method, ()):
+            return _json({"error": "unknown notification request"}, 404)
+        if not self.notifier_url:
+            return _json({"error": "notifications are not set up on this server"}, 503)
+        body = await request.read() if request.can_read_body else None
+        try:
+            s = await self.session()
+            async with s.request(
+                request.method,
+                f"{self.notifier_url}/{what}",
+                params=request.query,
+                data=body,
+                headers={"Content-Type": "application/json"},
+            ) as r:
+                text = await r.text()
+                return web.Response(
+                    text=text,
+                    status=r.status,
+                    content_type="application/json",
+                    headers={"Cache-Control": "no-store"},
+                )
+        except (TimeoutError, aiohttp.ClientError):
+            return _json({"error": "the notifier is not answering"}, 502)
 
     # ------------------------------------------------------------------ control
     async def control(self, request: web.Request) -> web.Response:

@@ -35,7 +35,7 @@ struct BalanceChart: View {
         let t1 = points[points.count - 1].time
         func x(_ t: Double) -> CGFloat { CGFloat((t - t0) / max(t1 - t0, 1)) * w }
         func y(_ v: Double) -> CGFloat { 4 + CGFloat((hi - v) / (hi - lo)) * (h - 8) }
-        let color = values[values.count - 1] >= values[0] ? Theme.up : Theme.down
+        let color = trend(values)
 
         for v in [hi - pad, (hi + lo) / 2, lo + pad] {
             var grid = Path()
@@ -73,6 +73,13 @@ struct BalanceChart: View {
     }
 }
 
+/// A line's colour: green if it ends higher than it began, red if lower, grey if level.
+private func trend(_ values: [Double]) -> Color {
+    guard let first = values.first, let last = values.last else { return Theme.muted }
+    if abs(last - first) < max(abs(first), 1) * 1e-6 { return Theme.muted }
+    return last > first ? Theme.up : Theme.down
+}
+
 /// A tiny trend line for a list row.
 struct Sparkline: View {
     let points: [CurvePoint]
@@ -92,8 +99,7 @@ struct Sparkline: View {
                                  y: 2 + CGFloat((hi - p.value) / (hi - lo)) * (size.height - 4))
                 if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
             }
-            let color = values[values.count - 1] >= values[0] ? Theme.up : Theme.down
-            ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+            ctx.stroke(path, with: .color(trend(values)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
         }
         .accessibilityHidden(true)
     }

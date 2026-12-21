@@ -8,11 +8,13 @@ struct BalanceHead<Extra: View>: View {
     @EnvironmentObject private var store: Store
     let bot: Bot
     let tagline: String
+    var gap: Gap = .first
     let extra: Extra
 
-    init(bot: Bot, tagline: String, @ViewBuilder extra: () -> Extra) {
+    init(bot: Bot, tagline: String, gap: Gap = .first, @ViewBuilder extra: () -> Extra) {
         self.bot = bot
         self.tagline = tagline
+        self.gap = gap
         self.extra = extra()
     }
 
@@ -38,13 +40,13 @@ struct BalanceHead<Extra: View>: View {
             .padding(.top, 8)
         }
         .foregroundStyle(Theme.text)
-        .placed(.first)
+        .placed(gap)
     }
 
     @ViewBuilder private func change(_ pct: Double?, _ usd: Double?, _ word: String) -> some View {
         if let usd {
             HStack(spacing: 8) {
-                ChangePill(text: Money.pct(pct), up: usd >= 0)
+                ChangePill(text: Money.pct(pct), value: usd)
                 Text(Money.inr(usd, rate: store.rate, sign: true)).fontWeight(.semibold).foregroundStyle(Theme.tone(usd))
                 Text(Money.usd(usd, sign: true)).foregroundStyle(Theme.muted)
                 Text(word).foregroundStyle(Theme.muted)
@@ -58,8 +60,8 @@ struct BalanceHead<Extra: View>: View {
 }
 
 extension BalanceHead where Extra == EmptyView {
-    init(bot: Bot, tagline: String) {
-        self.init(bot: bot, tagline: tagline) { EmptyView() }
+    init(bot: Bot, tagline: String, gap: Gap = .first) {
+        self.init(bot: bot, tagline: tagline, gap: gap) { EmptyView() }
     }
 }
 
@@ -122,7 +124,7 @@ struct BotRow: View {
                 HStack(spacing: 6) {
                     KindTag(kind: bot.kind)
                     if bot.health == .ok, bot.stateName != "waiting", let pct = bot.todayPct, let today = bot.today {
-                        ChangePill(text: Money.pct(pct), up: today >= 0)
+                        ChangePill(text: Money.pct(pct), value: today)
                     } else {
                         StatusLabel(text: bot.stateShort, health: bot.health)
                     }
@@ -274,14 +276,15 @@ struct HomeScreen: View {
     var body: some View {
         Screen {
             if let o = store.overview {
+                header(o)
                 if let live = o.live {
                     if live.isOnline {
-                        BalanceHead(bot: live, tagline: "your real money on Delta India")
+                        BalanceHead(bot: live, tagline: "your real money on Delta India", gap: .group)
                         StateBanner(bot: live)
                         ChartBlock(points: live.points, range: $range)
                         liveStats(live)
                     } else {
-                        StateBanner(bot: live, gap: .first)
+                        StateBanner(bot: live)
                     }
                 }
                 Block("Bots", trailing: { BlockNav(title: "Compare", route: .compare) }) {
@@ -294,21 +297,59 @@ struct HomeScreen: View {
                 nextDecision(o)
             }
         }
-        .navigationTitle("Signal Bot")
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { issues } }
+        .navigationTitle("Home")
+        // Home draws its own top row (name and status), so the system bar is not shown:
+        // an empty bar left a blank band above the balance.
+        .toolbar(.hidden, for: .navigationBar)
     }
 
-    private var issues: some View {
-        let count = store.overview.map(Insights.problemCount) ?? 0
-        return Button {
-            store.tab = .health
-        } label: {
-            Label(count == 0 ? "All OK" : "\(count) \(count == 1 ? "issue" : "issues")",
-                  systemImage: count == 0 ? "checkmark.circle" : "exclamationmark.triangle")
-                .labelStyle(.titleAndIcon)
+    /// The app's name, and in a few words whether anything needs a look. Opens Health.
+    private func header(_ o: Overview) -> some View {
+        let need = Insights.attention(o)
+        let symbol = need.problems > 0 ? "exclamationmark.triangle" : (need.paused > 0 ? "pause.circle" : "checkmark.circle")
+        let words = need.problems > 0
+            ? "\(need.problems) \(need.problems == 1 ? "issue" : "issues")"
+            : (need.paused > 0 ? "\(need.paused) paused" : "All OK")
+        let ink = need.problems > 0 ? Theme.warn : (need.paused > 0 ? Theme.muted : Theme.up)
+        return HStack(spacing: 10) {
+            LogoMark(size: 30)
+            Text("Signal Bot").font(Typo.section).foregroundStyle(Theme.text)
+            Spacer(minLength: 8)
+            NavigationLink(value: Route.inbox) {
+                Image(systemName: "bell")
+                    .font(.system(.body, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 36, height: 32)
+                    .background(Theme.s2, in: Capsule())
+                    .overlay(alignment: .topTrailing) {
+                        if store.unread > 0 {
+                            Circle().fill(Theme.accent).frame(width: 9, height: 9).offset(x: -6, y: 5)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(store.unread > 0 ? "Notifications, \(store.unread) new" : "Notifications")
+            Button {
+                store.tab = .health
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: symbol)
+                    Text(words)
+                }
                 .font(Typo.noteStrong)
-                .foregroundStyle(count == 0 ? Theme.up : Theme.warn)
+                .foregroundStyle(ink)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 32)
+                .background(Theme.s2, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens Health")
         }
+        .placed(.first)
     }
 
     private func liveStats(_ live: Bot) -> some View {
@@ -316,7 +357,7 @@ struct HomeScreen: View {
         var note = ""
         if let bal = live.balance, bal > 0 {
             note = String(format: "%.1f%% of balance", risk / bal * 100)
-            if let cap = live.limits?.maxOpenRiskPct { note += String(format: ", limit %.0f%%", cap) }
+            if let cap = live.limits?.maxOpenRiskPct { note = String(format: "%.1f%% · limit %.0f%%", risk / bal * 100, cap) }
         }
         let s = live.stats
         return Figures {
@@ -454,6 +495,7 @@ struct PositionsScreen: View {
             }
         }
         .navigationTitle("Positions")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { UpdatedClock() } }
         .onAppear {
             guard !didPick, let live = store.overview?.live else { return }
@@ -725,8 +767,7 @@ struct BotScreen: View {
                     store.controlPicks = [n]
                     store.tab = .control
                 } label: {
-                    Label(stopped ? "Restart" : "Stop", systemImage: stopped ? "play.fill" : "stop.fill")
-                        .labelStyle(.titleAndIcon)
+                    Text(stopped ? "Restart" : "Stop")
                         .font(Typo.noteStrong)
                         .foregroundStyle(stopped ? Theme.up : Theme.down)
                 }
@@ -899,14 +940,21 @@ struct HealthScreen: View {
             }
         }
         .navigationTitle("Health")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { UpdatedClock() } }
     }
 
     private func banner(_ o: Overview) -> Banner {
-        let bad = o.allBots.filter { $0.health != .ok }
-        let firing = o.problems
+        let bad = o.allBots.filter { $0.health != .ok && !$0.isPlannedPause }
+        let firing = o.problems.filter { !Insights.isPauseAlert($0, o) }
+        let paused = o.allBots.filter(\.isPlannedPause)
         if bad.isEmpty && firing.isEmpty {
-            return Banner(title: "Everything is working", message: "Every bot is answering and no alert is firing.", tone: .info)
+            if paused.isEmpty {
+                return Banner(title: "Everything is working", message: "Every bot is answering and no alert is firing.", tone: .info)
+            }
+            let lines = paused.map { b in "\(b.title): \(b.stateText).\(b.state?.sentence.map { " \($0)" } ?? "")" }
+            return Banner(title: "Nothing is wrong. \(paused.count == 1 ? "One bot is" : "\(paused.count) bots are") on a planned pause",
+                          message: (lines + ["Open trades keep their stops on the exchange."]).joined(separator: " "), tone: .info)
         }
         let title = bad.isEmpty
             ? "\(firing.count) alert\(firing.count == 1 ? "" : "s") firing"
@@ -927,7 +975,7 @@ struct HealthScreen: View {
                     Rows(items: firing) { a in
                         EventRow(time: Clock.when(a.since),
                                  text: Text(a.summary ?? a.name ?? "Alert") + Text(a.bot.map { " · \($0)" } ?? "").foregroundColor(Theme.muted),
-                                 note: a.action)
+                                 note: Insights.isPauseAlert(a, o) ? "This is the planned pause, not a fault." : a.action)
                     }
                 }
                 if let beat = o.heartbeat {
@@ -1046,6 +1094,7 @@ struct ControlScreen: View {
             }
         }
         .navigationTitle("Control")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { UpdatedClock() } }
         .alert(confirmTitle, isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
             Button("Cancel", role: .cancel) { pending = nil }
@@ -1181,20 +1230,35 @@ struct ControlScreen: View {
 
     private var appSettings: some View {
         Block("This app") {
-            Button {
-                store.showSettings = true
-            } label: {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Server address").font(Typo.title)
-                        Text(store.address).font(Typo.small.monospaced()).foregroundStyle(Theme.muted).lineLimit(1)
+            VStack(spacing: 0) {
+                NavigationLink(value: Route.notifications) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Notifications").font(Typo.title)
+                            Text("What this iPhone is told, and when").font(Typo.small).foregroundStyle(Theme.muted)
+                        }
+                        Spacer(minLength: 8)
+                        Chevron()
                     }
-                    Spacer(minLength: 8)
-                    Chevron()
+                    .row()
                 }
-                .row()
+                .buttonStyle(.plain)
+                Hairline()
+                Button {
+                    store.showSettings = true
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Server address").font(Typo.title)
+                            Text(store.address).font(Typo.small.monospaced()).foregroundStyle(Theme.muted).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Chevron()
+                    }
+                    .row()
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             .listCard()
         }
     }
@@ -1331,7 +1395,7 @@ struct CompareScreen: View {
                     Text("Since \(Clock.when(started, time: false))").font(Typo.small).foregroundStyle(Theme.muted)
                 }
                 Spacer(minLength: 8)
-                ChangePill(text: Money.pct(s.change), up: s.change >= 0)
+                ChangePill(text: Money.pct(s.change), value: s.change)
                 Chevron()
             }
             HStack(alignment: .top, spacing: 10) {
@@ -1570,5 +1634,322 @@ struct DecisionsScreen: View {
         .frame(maxWidth: .infinity, alignment: .center)
         .placed(.section)
         .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Notifications: the inbox
+
+struct InboxScreen: View {
+    @EnvironmentObject private var store: Store
+
+    private struct Day: Identifiable {
+        let id: String
+        let title: String
+        var events: [NotifyEvent]
+    }
+
+    var body: some View {
+        Screen {
+            if store.inboxAvailable == false {
+                EmptyNote("Your server does not keep notifications yet. They start once it has the update that adds them.")
+                    .placed(.first)
+            } else if store.inbox.isEmpty {
+                EmptyNote("Nothing yet. Trades, stops, pauses and the daily summary are listed here as they happen, whether or not this iPhone was told at the time.")
+                    .placed(.first)
+            } else {
+                ForEach(Array(days.enumerated()), id: \.element.id) { index, day in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(day.title).font(Typo.section).foregroundStyle(Theme.text).accessibilityAddTraits(.isHeader)
+                        Rows(items: day.events) { InboxRow(event: $0) }
+                    }
+                    .placed(index == 0 ? .first : .section)
+                }
+            }
+        }
+        .navigationTitle("Notifications")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: Route.notifications) { Text("Settings").font(Typo.noteStrong) }
+            }
+        }
+        .task {
+            await store.loadInbox()
+            store.markInboxSeen()
+        }
+    }
+
+    /// Newest day first, in India time.
+    private var days: [Day] {
+        var out: [Day] = []
+        let today = Clock.dayKey(Date())
+        for event in store.inbox {
+            let date = Clock.parse(event.at)
+            let key = date.map(Clock.dayKey) ?? "unknown"
+            if out.last?.id != key {
+                let title = key == today ? "Today" : (date.map { Clock.when($0, time: false) } ?? "Date not recorded")
+                out.append(Day(id: key, title: title, events: []))
+            }
+            out[out.count - 1].events.append(event)
+        }
+        return out
+    }
+}
+
+/// One notification in the inbox. Opens the page it is about.
+struct InboxRow: View {
+    @EnvironmentObject private var store: Store
+    let event: NotifyEvent
+
+    var body: some View {
+        if let route = event.route, let page = store.page(for: route), page != .inbox {
+            NavigationLink(value: page) { content(linked: true) }.buttonStyle(.plain)
+        } else if event.route?.kind == "health" {
+            Button { store.tab = .health } label: { content(linked: true) }.buttonStyle(.plain)
+        } else {
+            content(linked: false)
+        }
+    }
+
+    private func content(linked: Bool) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(.body, weight: .semibold))
+                .foregroundStyle(ink)
+                .frame(width: 26)
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(event.title ?? "Notification").font(Typo.title).fixedSize(horizontal: false, vertical: true)
+                if let body = event.body, !body.isEmpty {
+                    Text(body).font(Typo.small).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                }
+                Text("\(Clock.time(event.at)) IST").font(Typo.small).foregroundStyle(Theme.muted).monospacedDigit()
+            }
+            Spacer(minLength: 8)
+            if linked { Chevron().padding(.top, 4) }
+        }
+        .row()
+        .accessibilityElement(children: .combine)
+    }
+
+    private var symbol: String {
+        switch event.kind {
+        case "trade_opened": return "arrow.up.right.circle"
+        case "trade_closed": return "checkmark.circle"
+        case "order_missed": return "exclamationmark.circle"
+        case "signal_passed": return "minus.circle"
+        case "summary": return "calendar"
+        case "digest": return "moon.zzz"
+        case "test": return "bell"
+        case "bot_restarted", "pause_ended", "bot_recovered", "bot_online", "bot_started": return "play.circle"
+        case "bot_paused": return "pause.circle"
+        default: return "exclamationmark.triangle"
+        }
+    }
+
+    private var ink: Color {
+        switch event.kind {
+        case "bot_restarted", "pause_ended", "bot_recovered", "bot_online", "bot_started": return Theme.up
+        case "bot_paused", "order_missed": return Theme.warn
+        default: return event.isSafety ? Theme.warn : Theme.muted
+        }
+    }
+}
+
+// MARK: - Notifications: this iPhone's settings
+
+struct NotificationsScreen: View {
+    @EnvironmentObject private var store: Store
+    @State private var testing = false
+    @State private var testResult: (ok: Bool, text: String)?
+
+    var body: some View {
+        Screen {
+            status
+            if let note = store.notifyNote {
+                Footnote(Text(note).foregroundColor(Theme.warn)).placed()
+            }
+            Group {
+                Block("Real-money bot") {
+                    VStack(spacing: 0) {
+                        switchRow("Trade opened", "Entry, stop and what is at risk", $store.notifyPrefs.liveOpened)
+                        Hairline()
+                        switchRow("Trade closed", "The result, and how it closed", $store.notifyPrefs.liveClosed)
+                        Hairline()
+                        switchRow("Order not filled", "A signal it took but could not get into", $store.notifyPrefs.liveMissed)
+                        Hairline()
+                        switchRow("Signal it passed on", "A breakout its rules turned down, and why", $store.notifyPrefs.livePassed)
+                    }
+                    .listCard()
+                }
+                Block("Safety, every bot") {
+                    VStack(spacing: 0) {
+                        always("Stopped, restarted, paused or not answering")
+                        Hairline()
+                        always("A trade without its stop on the exchange")
+                        Hairline()
+                        always("Critical alerts from the server")
+                    }
+                    .listCard()
+                    Footnote("These are always sent, at any hour, for the paper bots too.")
+                }
+                Block("Paper and demo bots") {
+                    switchRow("Their trades", "Opened, closed and not filled", $store.notifyPrefs.paperTrades).listCard()
+                }
+                Block("Timing") {
+                    VStack(spacing: 0) {
+                        switchRow("Daily summary", "The day's result, trades and whether all is well", $store.notifyPrefs.dailySummary)
+                        if store.notifyPrefs.dailySummary {
+                            Hairline()
+                            timeRow("Sent at", $store.notifyPrefs.summaryTime)
+                        }
+                        Hairline()
+                        switchRow("Quiet hours", "Trade news is held and sent as one notification afterwards", $store.notifyPrefs.quiet)
+                        if store.notifyPrefs.quiet {
+                            Hairline()
+                            timeRow("From", $store.notifyPrefs.quietFrom)
+                            Hairline()
+                            timeRow("Until", $store.notifyPrefs.quietTo)
+                        }
+                    }
+                    .listCard()
+                    Footnote("Times are India time.")
+                }
+            }
+            .disabled(!store.isRegistered)
+            .opacity(store.isRegistered ? 1 : 0.5)
+            test
+        }
+        .navigationTitle("Notification settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: store.notifyPrefs) { _, _ in
+            Task { await store.savePrefs() }
+        }
+        .task { await store.checkPush() }
+    }
+
+    // MARK: Whether this iPhone gets them
+
+    @ViewBuilder private var status: some View {
+        switch store.pushState {
+        case .unknown, .registering:
+            Banner(title: "Checking this iPhone", message: "Asking Apple for this iPhone's notification address.", tone: .info)
+                .placed(.first)
+        case .off:
+            Banner(title: "Notifications are off on this iPhone",
+                   message: "Turn them on to hear about trades, stops and problems without opening the app.", tone: .info)
+                .placed(.first)
+            action("Turn on notifications") { Task { await store.enablePush() } }
+        case .denied:
+            Banner(title: "Notifications are switched off for Signal Bot",
+                   message: "They were turned off in iPhone Settings, so nothing can be shown. Turn them on there.")
+                .placed(.first)
+            action("Open iPhone Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
+        case .failed(let why):
+            Banner(title: "This copy of the app can't get notifications",
+                   message: "Apple would not give it a notification address: \(why) The app has to be installed with Apple's push permission. The inbox on Home still lists everything.")
+                .placed(.first)
+        case .on:
+            if store.notifyConfigured == false {
+                Banner(title: "This iPhone is ready, but the server can't send yet",
+                       message: "The server has no Apple push key. Until it does, notifications are only listed in the inbox on Home.")
+                    .placed(.first)
+            } else {
+                Banner(title: "Notifications are on for this iPhone", message: "They arrive even when the app is closed.", tone: .info)
+                    .placed(.first)
+            }
+        }
+    }
+
+    private func action(_ title: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Text(title).font(Typo.section).frame(maxWidth: .infinity, minHeight: 52)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(Theme.accent)
+        .foregroundStyle(Theme.accentInk)
+        .placed()
+    }
+
+    // MARK: Rows
+
+    private func switchRow(_ title: String, _ note: String, _ isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(Typo.title)
+                Text(note).font(Typo.small).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(Theme.accent)
+        .row()
+    }
+
+    private func always(_ title: String) -> some View {
+        HStack(spacing: 10) {
+            Text(title).font(Typo.title).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Text("Always").font(Typo.noteStrong).foregroundStyle(Theme.up)
+        }
+        .row()
+    }
+
+    /// A time of day, kept as "21:00" in India time whatever the phone's own time zone.
+    private func timeRow(_ title: String, _ text: Binding<String>) -> some View {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = Clock.ist
+        let time = Binding<Date>(
+            get: {
+                let parts = Clock.clockParts(text.wrappedValue) ?? (hour: 21, minute: 0)
+                return calendar.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: parts.hour, minute: parts.minute)) ?? Date()
+            },
+            set: { date in
+                let parts = calendar.dateComponents([.hour, .minute], from: date)
+                text.wrappedValue = Clock.clockText(hour: parts.hour ?? 0, minute: parts.minute ?? 0)
+            }
+        )
+        return HStack(spacing: 10) {
+            Text(title).font(Typo.title)
+            Spacer(minLength: 8)
+            DatePicker(title, selection: time, displayedComponents: .hourAndMinute)
+                .labelsHidden()
+                .environment(\.timeZone, Clock.ist)
+        }
+        .row()
+    }
+
+    // MARK: Test
+
+    private var test: some View {
+        Block("Check it works") {
+            Button {
+                testing = true
+                testResult = nil
+                Task {
+                    testResult = await store.sendTest()
+                    testing = false
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Send a test notification").font(Typo.title)
+                        Text("From your server to this iPhone, through Apple").font(Typo.small).foregroundStyle(Theme.muted)
+                    }
+                    Spacer(minLength: 8)
+                    if testing { ProgressView().tint(Theme.muted) } else { Image(systemName: "paperplane").foregroundStyle(Theme.accent) }
+                }
+                .row()
+            }
+            .buttonStyle(.plain)
+            .listCard()
+            .disabled(testing || !store.isRegistered)
+            if let testResult {
+                Label(testResult.text, systemImage: testResult.ok ? "checkmark.circle" : "xmark.circle")
+                    .font(Typo.note)
+                    .foregroundStyle(testResult.ok ? Theme.up : Theme.down)
+            }
+        }
     }
 }
