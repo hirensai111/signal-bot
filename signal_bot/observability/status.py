@@ -18,6 +18,9 @@ from signal_bot.db.models import Fill, OperatorAudit, Order, Signal, TradeResult
 
 logger = logging.getLogger(__name__)
 
+# A live adapter reads the wallet every 1 to 5 minutes; three missed readings is a fault.
+ACCOUNT_STALE_SECONDS = 900.0
+
 
 def _iso(value):
     return value.isoformat() if isinstance(value, datetime) else value
@@ -80,6 +83,42 @@ class StatusService:
             out.setdefault(symbol, {})[interval] = round(age, 1)
         return out
 
+    def _account_component(self) -> dict[str, Any]:
+        """The account's health line: the paper broker, or the real exchange account.
+
+        A live adapter has no summary until its first balance reading, and reads the
+        wallet every few minutes after that; a reading that stops arriving is degraded.
+        """
+        summary = self.adapter.account_summary() or {}
+        if getattr(self.adapter, "venue", None) not in ("delta", "binance"):
+            err = summary.get("book_source_error")
+            return {
+                "name": "Paper broker",
+                "status": "degraded" if err else "healthy",
+                "detail": err or "matching on live order books",
+            }
+        if not summary:
+            return {
+                "name": "Exchange account",
+                "status": "starting",
+                "detail": "no balance reading yet",
+            }
+        age = None
+        curve = getattr(self.adapter, "equity_curve", None) or []
+        try:
+            read_at = datetime.fromisoformat(curve[-1]["ts"])
+            age = (datetime.now(timezone.utc) - read_at).total_seconds()
+        except (IndexError, KeyError, TypeError, ValueError):
+            pass
+        if age is None:
+            return {"name": "Exchange account", "status": "healthy", "detail": "balance read"}
+        stale = age > ACCOUNT_STALE_SECONDS
+        return {
+            "name": "Exchange account",
+            "status": "degraded" if stale else "healthy",
+            "detail": f"balance read {age:.0f}s ago" + (": no newer reading" if stale else ""),
+        }
+
     def components(self) -> list[dict[str, Any]]:
         comps = []
         md = self.market_data()
@@ -110,14 +149,7 @@ class StatusService:
                 }
             )
         if self.adapter is not None and hasattr(self.adapter, "account_summary"):
-            err = self.adapter.account_summary().get("book_source_error")
-            comps.append(
-                {
-                    "name": "Paper broker",
-                    "status": "degraded" if err else "healthy",
-                    "detail": err or "matching on live order books",
-                }
-            )
+            comps.append(self._account_component())
         if self.governor is not None:
             gate_open, why = self.governor.gate_open()
             comps.append(

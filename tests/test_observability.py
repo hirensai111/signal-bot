@@ -141,6 +141,61 @@ async def test_status_survives_database_outage(ops):
     assert body["positions"][0]["symbol"] == "BTCUSD"  # visibility kept
 
 
+def test_a_real_exchange_account_is_not_called_a_paper_broker():
+    """The live bot's health list names the exchange account and survives having no reading."""
+
+    class Account:
+        venue = "delta"
+
+        def __init__(self):
+            self.equity_curve = []
+            self.summary = None
+
+        def account_summary(self):
+            return self.summary
+
+    account = Account()
+    status = StatusService(
+        environment={},
+        governor=None,
+        bus=None,
+        order_store=None,
+        session_factory=None,
+        adapter=account,
+    )
+
+    def line():
+        [comp] = [c for c in status.components() if c["name"] in names]
+        return comp
+
+    names = ("Exchange account", "Paper broker")
+
+    # before the first wallet reading the adapter has no summary: no crash, and it says so
+    assert line() == {
+        "name": "Exchange account",
+        "status": "starting",
+        "detail": "no balance reading yet",
+    }
+
+    now = datetime.now(timezone.utc)
+    account.summary = {"initial": 100.0, "equity": 100.0, "book_source_error": None}
+    account.equity_curve = [{"ts": (now - timedelta(seconds=30)).isoformat(), "equity": 100.0}]
+    fresh = line()
+    assert fresh["name"] == "Exchange account" and fresh["status"] == "healthy"
+    assert "balance read" in fresh["detail"]
+
+    account.equity_curve = [{"ts": (now - timedelta(hours=1)).isoformat(), "equity": 100.0}]
+    assert line()["status"] == "degraded"
+
+    # the paper broker keeps its own name
+    account.venue = "paper"
+    assert line() == {
+        "name": "Paper broker",
+        "status": "healthy",
+        "detail": "matching on live order books",
+    }
+
+
 def test_json_logs_carry_correlation_context():
     record = logging.LogRecord("t", logging.INFO, __file__, 1, "order %s", ("sent",), None)
     with bind(correlation_id="sig-1", order_id="sig_abc"):

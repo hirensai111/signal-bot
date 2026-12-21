@@ -95,6 +95,12 @@ strategy at 1%, replacing the +1.5R bot.
   database and paper checkpoint, empties both, and starts a fresh $5,000 account.
 
 ### Fixed
+- **The live bot's real account was listed as "Paper broker".** A bot trading on Delta or
+  Binance showed "Paper broker: matching on live order books" in its health list, in the
+  control room and the phone app. It is now "Exchange account", with how long ago the
+  balance was read, and it turns amber when no reading has arrived for 15 minutes. The
+  status page also no longer fails in the seconds after a start, before the first
+  balance reading (the account summary was empty and the page read a field from it).
 - **iPhone app: an empty band above the balance, and zero shown as a gain.** Home now
   draws its own top row (name, inbox bell, status) instead of an empty system title
   bar, and the other tabs use the compact bar title. A change of nothing is neutral
