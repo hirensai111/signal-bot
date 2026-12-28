@@ -95,6 +95,15 @@ strategy at 1%, replacing the +1.5R bot.
   database and paper checkpoint, empties both, and starts a fresh $5,000 account.
 
 ### Fixed
+- **Live bot on Delta: an hour after an entry, reconciliation failed and the trade's close
+  could not be recorded.** Delta stops finding a filled order by the bot's own id about an
+  hour after it fills (400 `order_not_found`), and the bot read that as "exchange
+  unavailable". Every reconciliation then failed (first seen on 28 Dec 2026 with the first
+  live trades), so stops were no longer re-checked for the other positions, a reconnect or
+  restart would have left new entries blocked, and the exit fills of a trade held longer
+  than that could not be fetched. Such orders are now read by Delta's own id, or found in
+  the order history after a restart. An entry whose fills are all recorded is not asked for
+  again, and one order that cannot be verified no longer stops the stop checks of the rest.
 - **The live bot's real account was listed as "Paper broker".** A bot trading on Delta or
   Binance showed "Paper broker: matching on live order books" in its health list, in the
   control room and the phone app. It is now "Exchange account", with how long ago the

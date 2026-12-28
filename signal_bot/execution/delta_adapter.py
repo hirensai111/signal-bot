@@ -52,6 +52,16 @@ logger = logging.getLogger(__name__)
 
 VENUE = "delta"
 
+# How far back a closed order is searched for when only our client id is known: longer than
+# the strategy's 30-day time stop, so the entry of any open trade is covered.
+HISTORY_LOOKBACK_DAYS = 45
+HISTORY_MAX_PAGES = 40
+
+
+def _order_not_found(exc: aiohttp.ClientResponseError) -> bool:
+    """Delta answers 400 with code ``order_not_found``, not 404."""
+    return exc.status == 404 or (exc.status == 400 and "order_not_found" in str(exc.message))
+
 
 def _dec(value: Any, default: str = "0") -> Decimal:
     if value is None or value == "":
@@ -157,6 +167,7 @@ class DeltaExchangeAdapter:
         self.equity_path: Path | None = None
         self._initial: float | None = None
         self._last_point: dict | None = None
+        self._exchange_ids: dict[str, str] = {}  # our client id -> Delta's order id
 
     # ------------------------------------------------------------------
     def instrument(self, binance_symbol: str) -> InstrumentSpec:
@@ -254,7 +265,7 @@ class DeltaExchangeAdapter:
         body.setdefault("client_order_id", request.client_order_id)
         body.setdefault("product_symbol", request.symbol)
         body.setdefault("size", str(request.size))
-        return parse_order(body)
+        return self._remember(parse_order(body))
 
     async def get_order(self, client_order_id: str) -> ExchangeOrder | None:
         try:
@@ -262,8 +273,8 @@ class DeltaExchangeAdapter:
                 "get_order", self.client.get_order_by_client_id(client_order_id)
             )
         except aiohttp.ClientResponseError as exc:
-            if exc.status == 404:
-                return None
+            if _order_not_found(exc):
+                return await self._get_closed_order(client_order_id)
             if exc.status in (401, 403):
                 raise AuthenticationFailed(str(exc)) from exc
             raise ExchangeUnavailable(str(exc)) from exc
@@ -272,7 +283,54 @@ class DeltaExchangeAdapter:
         body = _result(resp)
         if not body:
             return None
-        return parse_order(body)
+        return self._remember(parse_order(body))
+
+    def _remember(self, order: ExchangeOrder) -> ExchangeOrder:
+        if order.client_order_id and order.exchange_order_id:
+            self._exchange_ids[order.client_order_id] = order.exchange_order_id
+        return order
+
+    async def _get_closed_order(self, client_order_id: str) -> ExchangeOrder | None:
+        """Find an order Delta no longer returns by client id; None if it has no record.
+
+        About an hour after an order fills or is cancelled, the client-id lookup answers
+        400 ``order_not_found`` for it (seen on production 28 Dec 2026, and on testnet).
+        The order still exists: by Delta's own id, and in the order history.
+        """
+        try:
+            exchange_id = self._exchange_ids.get(client_order_id)
+            if exchange_id is not None:
+                body = _result(
+                    await self._call("get_order", self.client.get_order_status(exchange_id))
+                )
+                if (
+                    isinstance(body, dict)
+                    and str(body.get("id")) == exchange_id
+                    and str(body.get("client_order_id")) == client_order_id
+                ):
+                    return parse_order(body)
+            # Delta's id is not known (the bot restarted): search the history.
+            since = int((time.time() - HISTORY_LOOKBACK_DAYS * 86400) * 1_000_000)
+            after = None
+            for _ in range(HISTORY_MAX_PAGES):
+                page = await self._call(
+                    "order_history",
+                    self.client.get_order_history(start_time_us=since, after=after),
+                )
+                for row in _result(page) or []:
+                    if str(row.get("client_order_id") or "") == client_order_id:
+                        return self._remember(parse_order(row))
+                after = (page.get("meta") or {}).get("after") if isinstance(page, dict) else None
+                if not after:
+                    return None
+        except aiohttp.ClientResponseError as exc:
+            if exc.status in (401, 403):
+                raise AuthenticationFailed(str(exc)) from exc
+            raise ExchangeUnavailable(str(exc)) from exc
+        except (TimeoutError, aiohttp.ClientError, ConnectionError) as exc:
+            raise ExchangeUnavailable(str(exc)) from exc
+        # Not everything was searched, so absence is not proven.
+        raise ExchangeUnavailable(f"order history too long to find {client_order_id}")
 
     async def cancel_order(self, client_order_id: str, exchange_order_id: str | None) -> None:
         # Delta's DELETE /v2/orders needs the product as well as the order id.

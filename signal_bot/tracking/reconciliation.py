@@ -29,6 +29,7 @@ import time
 from datetime import timedelta
 
 from signal_bot.core.clock import SYSTEM_CLOCK, Clock, utc
+from signal_bot.db.models import Order
 from signal_bot.events.envelope import Event, EventType, deterministic_event_id
 from signal_bot.execution.adapter import AuthenticationFailed, ExchangeError, ExchangeUnavailable
 from signal_bot.execution.engine import CLIENT_ORDER_PREFIX
@@ -245,6 +246,7 @@ class Reconciler:
 
         # 2. filled orders must have venue exposure (and protection)
         owned_symbols: set[str] = set()
+        incomplete: list[tuple[str, ExchangeError]] = []
         unprotected = 0
         for order in await self.store.in_states([S.FILLED, S.PARTIALLY_FILLED]):
             owned_symbols.add(order.symbol)
@@ -255,7 +257,14 @@ class Reconciler:
                 found.append({"kind": "missing_protective", "order": order.client_order_id})
                 if self.engine is not None:
                     await self.engine.ensure_protection(order.client_order_id, recheck=True)
-            await self._backfill_entry_fills(order.client_order_id)
+            try:
+                await self._backfill_entry_fills(order)
+            except ExchangeError as exc:
+                # The run still fails (below), but only after every other position has had
+                # its stop checked: one order must not hide the rest.
+                logger.warning("Entry fills of %s not verified: %s", order.client_order_id, exc)
+                incomplete.append((order.client_order_id, exc))
+                continue
             if pos is None:
                 if S(order.state) == S.FILLED and self.outcome_monitor is not None:
                     metrics.RECONCILIATION_DISCREPANCIES.labels("missed_close").inc()
@@ -328,19 +337,30 @@ class Reconciler:
             # Venue stops looser than the derived trailing level are amended, tighter ones
             # adopted, and overdue time stops executed.
             await self.trailing.sync_all("startup" if is_startup else "reconcile")
+        if incomplete:
+            coid, exc = incomplete[0]
+            raise ExchangeUnavailable(
+                f"entry fills not verified for {len(incomplete)} order(s), first {coid}: {exc}"
+            ) from exc
         return found
 
     # ------------------------------------------------------------------
     # helpers
     # ------------------------------------------------------------------
-    async def _backfill_entry_fills(self, client_order_id: str) -> None:
-        """A venue state update alone does not recover executions missed offline."""
-        for fill in await self.adapter.fills_for(client_order_id):
-            await self.store.record_fill(fill, self.adapter.venue)
-        order = await self.store.get_by_client_id(client_order_id)
+    async def _entry_qty(self, client_order_id: str):
         fills = await self.store.fills_for(client_order_id)
-        entry_qty = sum((f.qty for f in fills if f.purpose == "entry"), start=0)
-        if order is not None and entry_qty < (order.filled_size or 0):
+        return sum((f.qty for f in fills if f.purpose == "entry"), start=0)
+
+    async def _backfill_entry_fills(self, order: Order) -> None:
+        """A venue state update alone does not recover executions missed offline."""
+        coid = order.client_order_id
+        if S(order.state) == S.FILLED and order.filled_size:
+            if await self._entry_qty(coid) >= order.filled_size:
+                return  # fully filled and every execution is recorded: nothing to ask
+        for fill in await self.adapter.fills_for(coid):
+            await self.store.record_fill(fill, self.adapter.venue)
+        latest = await self.store.get_by_client_id(coid)
+        if latest is not None and await self._entry_qty(coid) < (latest.filled_size or 0):
             raise ExchangeUnavailable("entry fill history not yet complete")
 
     def _discrepancy(self, kind: str, coid: str, result) -> dict:

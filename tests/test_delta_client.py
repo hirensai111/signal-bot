@@ -212,16 +212,16 @@ async def test_get_order_status(client: DeltaClient):
 async def test_get_order_history(client: DeltaClient):
     client._session = MagicMock()
     with patch.object(client, "_request", new_callable=AsyncMock) as mock_req:
-        await client.get_order_history(27, "2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z")
-    mock_req.assert_awaited_once_with(
-        "GET",
-        "/v2/orders/history",
-        params={
-            "product_id": 27,
-            "start_time": "2024-01-01T00:00:00Z",
-            "end_time": "2024-01-02T00:00:00Z",
-        },
-    )
+        await client.get_order_history(start_time_us=1_700_000_000_000_000, after="cur")
+        await client.get_order_history()
+    first, last = mock_req.await_args_list
+    assert first.args == ("GET", "/v2/orders/history")
+    assert first.kwargs["params"] == {
+        "page_size": 50,
+        "start_time": 1_700_000_000_000_000,
+        "after": "cur",
+    }
+    assert last.kwargs["params"] == {"page_size": 50}
 
 
 # ---------------------------------------------------------------------------

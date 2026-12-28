@@ -9,6 +9,7 @@ import pytest
 from signal_bot.execution.adapter import (
     AmbiguousOrderOutcome,
     AuthenticationFailed,
+    ExchangeUnavailable,
     OrderRejected,
     OrderRequest,
     VenueOrderState,
@@ -77,9 +78,100 @@ async def test_success_false_is_rejected():
         await adapter.place_order(REQ)
 
 
-async def test_lookup_404_means_not_found():
-    adapter = _adapter(get_order_by_client_id=AsyncMock(side_effect=_http_error(404)))
+# What Delta answers for an order it no longer finds by client id (production, 28 Dec 2026).
+GONE = aiohttp.ClientResponseError(
+    MagicMock(), (), status=400, message="Delta API error (400): {'code': 'order_not_found'}"
+)
+ENTRY_ROW = {
+    "id": 11,
+    "client_order_id": "sig_abc",
+    "product_symbol": "BTCUSD",
+    "state": "closed",
+    "size": 2,
+    "unfilled_size": 0,
+    "side": "sell",
+    "average_fill_price": "65000",
+}
+
+
+@pytest.mark.parametrize("error", [_http_error(404), GONE])
+async def test_an_order_in_neither_the_lookup_nor_the_history_is_not_found(error):
+    history = AsyncMock(return_value={"result": [], "meta": {"after": None}})
+    adapter = _adapter(
+        get_order_by_client_id=AsyncMock(side_effect=error), get_order_history=history
+    )
     assert await adapter.get_order("sig_abc") is None
+    history.assert_awaited_once()
+
+
+async def test_other_bad_requests_do_not_mean_not_found():
+    adapter = _adapter(get_order_by_client_id=AsyncMock(side_effect=_http_error(400)))
+    with pytest.raises(ExchangeUnavailable):
+        await adapter.get_order("sig_abc")
+
+
+async def test_an_old_filled_order_is_read_by_deltas_own_id():
+    lookup = AsyncMock(return_value={"result": ENTRY_ROW})
+    status = AsyncMock(return_value={"result": ENTRY_ROW})
+    history = AsyncMock()
+    adapter = _adapter(
+        get_order_by_client_id=lookup, get_order_status=status, get_order_history=history
+    )
+    fresh = await adapter.get_order("sig_abc")
+    lookup.side_effect = GONE  # about an hour later
+    old = await adapter.get_order("sig_abc")
+    assert old.state == fresh.state and old.exchange_order_id == "11" and old.filled_size == 2
+    status.assert_awaited_once_with("11")
+    history.assert_not_awaited()
+
+
+async def test_after_a_restart_an_old_order_is_found_in_the_history_once():
+    pages = [
+        {"result": [{"id": 12, "client_order_id": None}], "meta": {"after": "next"}},
+        {"result": [ENTRY_ROW], "meta": {"after": "more"}},
+    ]
+    history = AsyncMock(side_effect=pages)
+    adapter = _adapter(
+        get_order_by_client_id=AsyncMock(side_effect=GONE),
+        get_order_history=history,
+        get_order_status=AsyncMock(return_value={"result": ENTRY_ROW}),
+    )
+    assert (await adapter.get_order("sig_abc")).exchange_order_id == "11"
+    assert [c.kwargs["after"] for c in history.await_args_list] == [None, "next"]
+    assert (await adapter.get_order("sig_abc")).exchange_order_id == "11"
+    assert history.await_count == 2  # its id is remembered now
+
+
+async def test_a_history_that_was_not_fully_searched_proves_nothing():
+    history = AsyncMock(return_value={"result": [], "meta": {"after": "more"}})
+    adapter = _adapter(
+        get_order_by_client_id=AsyncMock(side_effect=GONE), get_order_history=history
+    )
+    with pytest.raises(ExchangeUnavailable):
+        await adapter.get_order("sig_abc")
+
+
+async def test_the_exit_of_a_trade_held_for_days_is_still_found():
+    """Without the entry order there was no exit fill, so the close was never recorded."""
+    fill = {
+        "id": "f1",
+        "order_id": "20",
+        "product_symbol": "BTCUSD",
+        "side": "buy",
+        "size": "2",
+        "price": "66000",
+        "commission": "0.1",
+    }
+    client = MagicMock()
+    client.symbol_map._products = {"BTCUSD": {"id": 27}}
+    client.get_order_by_client_id = AsyncMock(side_effect=GONE)
+    client.get_order_history = AsyncMock(return_value={"result": [ENTRY_ROW], "meta": {}})
+    client.get_fills = AsyncMock(return_value={"result": [fill]})
+    client.get_order_status = AsyncMock(
+        return_value={"result": {"id": 20, "stop_order_type": "stop_loss_order"}}
+    )
+    [found] = await DeltaExchangeAdapter(client).exit_fills("BTCUSD", "sig_abc")
+    assert found.purpose == "stop_loss" and found.qty == 2
 
 
 async def test_balance_reads_asset_symbol():

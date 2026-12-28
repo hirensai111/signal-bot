@@ -549,20 +549,21 @@ class DeltaClient:
 
     async def get_order_history(
         self,
-        product_id: int,
-        start: str,
-        end: str,
+        start_time_us: int | None = None,
+        after: str | None = None,
+        page_size: int = 50,
     ) -> dict:
-        """*start* and *end* should be ISO-8601 strings."""
-        return await self._request(
-            "GET",
-            "/v2/orders/history",
-            params={
-                "product_id": product_id,
-                "start_time": start,
-                "end_time": end,
-            },
-        )
+        """One page of closed and cancelled orders, newest first.
+
+        *start_time_us* is epoch microseconds; *after* is the ``meta.after`` cursor of the
+        previous page (absent on the last one).
+        """
+        params: dict[str, Any] = {"page_size": page_size}
+        if start_time_us is not None:
+            params["start_time"] = int(start_time_us)
+        if after:
+            params["after"] = after
+        return await self._request("GET", "/v2/orders/history", params=params)
 
 
 # ---------------------------------------------------------------------------
