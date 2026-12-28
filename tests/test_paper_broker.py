@@ -99,6 +99,17 @@ async def test_state_survives_restart(tmp_path):
     assert (await restarted.get_order("a")).filled_size == Decimal("10")
 
 
+async def test_live_mark_is_the_book_mid_and_expires(tmp_path):
+    books = ScriptedBooks()
+    broker = _broker(tmp_path, books)
+    assert broker.live_mark("BTCUSD") is None
+    books.bid, books.ask = Decimal("65990"), Decimal("66010")
+    await broker.refresh_book("BTCUSD")
+    assert broker.live_mark("BTCUSD") == Decimal("66000")
+    broker._book_read_at["BTCUSD"] -= 61
+    assert broker.live_mark("BTCUSD") is None
+
+
 async def test_account_summary_and_equity_curve(tmp_path):
     books = ScriptedBooks()
     broker = _broker(tmp_path, books)

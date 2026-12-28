@@ -8,6 +8,13 @@ private func fixture(_ name: String) throws -> Data {
 }
 
 @Suite struct Decode {
+    @Test func anOpenTradeSaysWhetherItsPriceIsLive() throws {
+        let json = #"{"bots":[{"n":1,"open":[{"id":"a","mark":39.3,"mark_live":true},{"id":"b","mark":0.51,"mark_live":false},{"id":"c","mark":7.4}]}]}"#
+        let open = try #require(try Decoding.overview(Data(json.utf8)).bot(1)?.positions)
+        #expect(open.map(\.markLive) == [true, false, nil])  // nil: an older server
+        #expect(open.map(\.mark) == [39.3, 0.51, 7.4])
+    }
+
     @Test func theServersOverviewDecodesEveryBot() throws {
         let o = try Decoding.overview(fixture("overview"))
         #expect(o.rate == 85)

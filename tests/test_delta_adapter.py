@@ -1,5 +1,7 @@
 """Delta adapter: error classification and payload normalisation."""
 
+import asyncio
+from datetime import datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -508,7 +510,10 @@ STOP_CHILD = {
     "trail_amount": None,
     "reduce_only": True,
 }
-POSITION = {"product_symbol": "BTCUSD", "size": 5, "entry_price": "65000", "unrealized_pnl": "12.5"}
+# /v2/positions carries size and entry price only; /v2/positions/margined adds the P&L.
+POSITION = {"product_symbol": "BTCUSD", "size": 5, "entry_price": "65000"}
+MARGINED = {**POSITION, "unrealized_pnl": "12.5", "mark_price": "67500"}
+WALLET = {"result": [{"asset_symbol": "USD", "balance": "1000", "available_balance": "700"}]}
 
 
 async def test_place_order_sends_the_trail_amount():
@@ -572,17 +577,95 @@ async def test_positions_take_the_stop_price_and_trail_from_the_resting_stop_ord
     assert pos.trail_amount == Decimal("450")
 
 
-async def test_account_equity_is_wallet_balance_plus_unrealised_pnl():
+@pytest.mark.parametrize(
+    "size,mark,expected",
+    [
+        (5, "67500", "1012.5"),  # long in profit: 5 x 0.001 BTC x 2500
+        (5, "64000", "995"),
+        (-5, "64000", "1005"),  # short in profit
+        (-5, "67500", "987.5"),
+    ],
+)
+async def test_account_equity_adds_the_open_pnl_at_the_mark_price(size, mark, expected):
+    """Sizing and the drawdown limit use this; /v2/positions has no P&L field to read."""
     adapter = _mapped_adapter(
-        get_balance=AsyncMock(
-            return_value={
-                "result": [{"asset_symbol": "USD", "balance": "1000", "available_balance": "700"}]
-            }
-        ),
+        get_balance=AsyncMock(return_value=WALLET),
+        get_open_orders=AsyncMock(return_value={"result": []}),
+        get_open_positions=AsyncMock(return_value={"result": [{**POSITION, "size": size}]}),
+        get_ticker=AsyncMock(return_value={"result": {"symbol": "BTCUSD", "mark_price": mark}}),
+    )
+    assert await adapter.account_equity() == Decimal(expected)
+    assert await adapter.available_balance() == Decimal("700")
+
+
+@pytest.mark.parametrize("ticker", [{"result": None}, {"result": {"symbol": "BTCUSD"}}])
+async def test_account_equity_refuses_to_guess_without_a_mark_price(ticker):
+    adapter = _mapped_adapter(
+        get_balance=AsyncMock(return_value=WALLET),
         get_open_orders=AsyncMock(return_value={"result": []}),
         get_open_positions=AsyncMock(return_value={"result": [POSITION]}),
+        get_ticker=AsyncMock(return_value=ticker),
     )
-    assert await adapter.account_equity() == Decimal("1012.5")
+    with pytest.raises(ExchangeUnavailable):
+        await adapter.account_equity()
+
+
+async def test_a_reading_updates_the_shown_account_and_prices(monkeypatch):
+    adapter = _mapped_adapter(
+        get_balance=AsyncMock(return_value=WALLET),
+        get_margined_positions=AsyncMock(return_value={"result": [MARGINED]}),
+    )
+    assert adapter.live_mark("BTCUSD") is None
+    await adapter.read_account()
+    shown = adapter.account_summary()
+    assert (shown["cash"], shown["unrealized"], shown["equity"]) == (1000.0, 12.5, 1012.5)
+    assert datetime.fromisoformat(shown["as_of"]).tzinfo is not None
+    assert adapter.live_mark("BTCUSD") == Decimal("67500")
+    assert adapter.live_mark("ETHUSD") is None
+    assert adapter.equity_curve == []  # the history has its own, slower pace
+
+    adapter.client.get_margined_positions.return_value = {
+        "result": [{**MARGINED, "unrealized_pnl": "-4", "mark_price": "64200"}]
+    }
+    await adapter.read_account()
+    assert adapter.account_summary()["equity"] == 996.0
+    assert adapter.live_mark("BTCUSD") == Decimal("64200")
+
+    # a price that stopped updating is not passed off as live
+    monkeypatch.setattr(adapter, "_marks_at", adapter._marks_at - 61)
+    assert adapter.live_mark("BTCUSD") is None
+
+
+async def test_a_position_without_its_pnl_is_an_error_not_a_zero():
+    adapter = _mapped_adapter(
+        get_balance=AsyncMock(return_value=WALLET),
+        get_margined_positions=AsyncMock(return_value={"result": [POSITION]}),
+    )
+    with pytest.raises(ExchangeUnavailable):
+        await adapter.read_account()
+    assert adapter.account_summary() is None
+
+
+async def test_account_refresh_survives_an_outage_and_keeps_the_history_slow(caplog):
+    replies = [WALLET, TimeoutError(), TimeoutError(), WALLET, WALLET]
+    adapter = _mapped_adapter(
+        get_balance=AsyncMock(side_effect=replies + [asyncio.CancelledError()]),
+        get_margined_positions=AsyncMock(return_value={"result": [MARGINED]}),
+    )
+    with caplog.at_level("INFO"), pytest.raises(asyncio.CancelledError):
+        await adapter.run_equity_snapshots(interval=300, refresh=0)
+    assert adapter.client.get_margined_positions.await_count == 3
+    assert len(adapter.equity_curve) == 1
+    assert caplog.text.count("Delta account reading failed") == 1  # once per outage
+    assert "readings are back" in caplog.text
+
+
+def test_a_stream_position_message_does_not_claim_the_stop_is_missing():
+    [event] = normalize_ws_message(
+        {"type": "positions", "symbol": "DOTUSD", "size": -280, "entry_price": "0.5143"}
+    )
+    assert event.payload["size"] == "-280"
+    assert event.payload["has_stop_loss"] is None and event.payload["has_take_profit"] is None
 
 
 def test_instrument_carries_the_venue_position_limit():
@@ -636,9 +719,9 @@ async def test_equity_history_and_account_summary(tmp_path):
     adapter = _adapter(
         get_balance=AsyncMock(
             return_value={"result": [{"asset_symbol": "USD", "balance": "1411.76"}]}
-        )
+        ),
+        get_margined_positions=AsyncMock(return_value={"result": []}),
     )
-    adapter.positions = AsyncMock(return_value=[])
     adapter.load_equity_curve(tmp_path / "delta_equity.json")
     assert adapter.account_summary() is None
     await adapter.snapshot_equity()

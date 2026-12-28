@@ -448,7 +448,7 @@ footer { margin-top: 18px; font: 400 11px/1.5 var(--font-mono); color: var(--tex
           <span class="l-stop" aria-hidden="true"><i></i>stop</span><span class="l-entry" aria-hidden="true"><i></i>entry</span>
           <span class="l-mark" aria-hidden="true"><i></i>mark</span><span class="l-best" aria-hidden="true"><i></i>best price</span>
           <span class="l-tp" aria-hidden="true"><i></i>target</span>
-          <span class="note">Mark = last completed 4h close (what the stops and limits are judged on). R = move from entry in units of the initial risk. Bars read left to right as the trade gets better, for longs and shorts alike.</span>
+          <span class="note">Mark = price now (trailing stops and limits are judged on completed 4h closes). R = move from entry in units of the initial risk. Bars read left to right as the trade gets better, for longs and shorts alike.</span>
         </div>
       </section>
 
@@ -683,7 +683,7 @@ footer { margin-top: 18px; font: 400 11px/1.5 var(--font-mono); color: var(--tex
         const basis = fin(n(o.price_basis)) ? n(o.price_basis) : 0;
         const v = venue.get(o.symbol);
         return {
-          symbol: o.symbol, long: o.side === "buy", size: n(o.size), entry: n(o.entry), mark: n(o.mark),
+          symbol: o.symbol, long: o.side === "buy", size: n(o.size), entry: n(o.entry), mark: n(o.mark), live: o.mark_live === true,
           stop: fin(n(o.current_stop)) ? n(o.current_stop) : n(o.initial_stop), initStop: n(o.initial_stop),
           best: fin(n(o.best_reference_price)) ? n(o.best_reference_price) + basis : NaN,
           tp: n(o.take_profit), cv: fin(n(o.contract_value)) ? n(o.contract_value) : 1,
@@ -796,13 +796,15 @@ footer { margin-top: 18px; font: 400 11px/1.5 var(--font-mono); color: var(--tex
     open.textContent = book.length || acct ? smoney(openPnl) : "–";
     open.className = "v " + tone(openPnl);
     const withR = book.filter((r) => fin(r.r));
-    $("k-open-sub").textContent = `${book.length} open${withR.length ? ` · ${sr(withR.reduce((a, r) => a + r.r, 0))}` : ""}${acct ? " · live books" : marked.length ? " · at 4h close" : ""}`;
+    $("k-open-sub").textContent = `${book.length} open${withR.length ? ` · ${sr(withR.reduce((a, r) => a + r.r, 0))}` : ""}${!marked.length ? "" : marked.every((r) => r.live) ? " · live prices" : " · at 4h close"}`;
 
-    const realised = acct ? n(acct.realized_pnl) : trades.length ? trades.reduce((a, t) => a + n(t.net_pnl), 0) : NaN;
+    // the live exchange account doesn't split out realised P&L: add up its closed trades
+    const split = acct && fin(n(acct.realized_pnl));
+    const realised = split ? n(acct.realized_pnl) : trades.length ? trades.reduce((a, t) => a + n(t.net_pnl), 0) : NaN;
     const real = $("k-real");
     real.textContent = smoney(realised);
     real.className = "v " + tone(realised);
-    $("k-real-sub").textContent = acct ? `fees ${money(n(acct.fees_paid))} · funding ${smoney(n(acct.funding))}`
+    $("k-real-sub").textContent = split ? `fees ${money(n(acct.fees_paid))} · funding ${smoney(n(acct.funding))}`
       : trades.length ? `net of fees · last ${trades.length} trades` : "no closed trades yet";
 
     const orisk = n(port.open_risk_pct);
@@ -831,6 +833,9 @@ footer { margin-top: 18px; font: 400 11px/1.5 var(--font-mono); color: var(--tex
   // ---------- equity chart ----------
   function curveData(s) {
     const pts = (s.equity_curve || []).map((p) => ({ t: new Date(p.ts).getTime(), v: n(p.equity) })).filter((p) => fin(p.t) && fin(p.v));
+    // the saved history is minutes apart: end the line on the balance now
+    const now = new Date(s.generated_at).getTime();
+    if (pts.length && s.account && fin(n(s.account.equity)) && now > pts[pts.length - 1].t) pts.push({ t: now, v: n(s.account.equity) });
     if (pts.length >= 2) return { pts, base: s.account ? n(s.account.initial) : NaN, kind: "equity" };
     const trades = (Array.isArray(s.trades) ? s.trades : []).slice().reverse();
     if (trades.length) {
@@ -853,7 +858,7 @@ footer { margin-top: 18px; font: 400 11px/1.5 var(--font-mono); color: var(--tex
     const root = $("chart");
     root.replaceChildren();
     $("curve-title").textContent = kind === "pnl" ? "Closed-trade P&L" : "Equity";
-    $("curve-meta").textContent = kind === "pnl" ? "cumulative net P&L of the closed trades below" : "marked to market every minute · dashed line = starting equity";
+    $("curve-meta").textContent = kind === "pnl" ? "cumulative net P&L of the closed trades below" : "marked to market · dashed line = starting equity";
     const stats = $("curve-stats");
     stats.replaceChildren();
     const empty = $("chart-empty");

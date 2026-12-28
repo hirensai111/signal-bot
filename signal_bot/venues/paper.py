@@ -50,6 +50,9 @@ logger = logging.getLogger(__name__)
 
 BookSource = Callable[[str], Awaitable[BookSnapshot]]
 
+# A shown price older than this (seconds) is not called live any more.
+LIVE_MARK_MAX_AGE = 60.0
+
 
 class PaperBroker(SimulatedVenue):
     def __init__(
@@ -83,6 +86,7 @@ class PaperBroker(SimulatedVenue):
         self._persisted_ledger = 0
         self._running = False
         self.last_book_error: str | None = None
+        self._book_read_at: dict[str, float] = {}  # symbol -> monotonic time of the last read
 
     # ------------------------------------------------------------------
     async def refresh_book(self, symbol: str) -> BookSnapshot:
@@ -93,7 +97,20 @@ class PaperBroker(SimulatedVenue):
             raise ExchangeUnavailable(f"paper book source failed for {symbol}: {exc}") from exc
         self.last_book_error = None
         await self.on_book(snap)
+        self._book_read_at[symbol] = self.clock.monotonic()
         return snap
+
+    def live_mark(self, symbol: str) -> Decimal | None:
+        """The live book's mid price for a venue symbol, or None if not read recently.
+
+        The same price :meth:`unrealized_pnl` uses, so the trades' P&L adds up to the
+        account's.
+        """
+        read_at = self._book_read_at.get(symbol)
+        if read_at is None or self.clock.monotonic() - read_at > LIVE_MARK_MAX_AGE:
+            return None
+        book = self._books.get(symbol)
+        return book.mid if book is not None else None
 
     async def order_book(self, symbol: str) -> BookSnapshot:
         await self.refresh_book(symbol)

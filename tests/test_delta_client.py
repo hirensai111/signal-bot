@@ -156,6 +156,18 @@ async def test_get_open_positions(client: DeltaClient):
 
 
 @pytest.mark.asyncio
+async def test_pnl_and_mark_price_come_from_their_own_endpoints(client: DeltaClient):
+    client._session = MagicMock()
+    with patch.object(client, "_request", new_callable=AsyncMock) as mock_req:
+        await client.get_margined_positions()
+        await client.get_ticker("LTCUSD")
+    assert [c.args for c in mock_req.await_args_list] == [
+        ("GET", "/v2/positions/margined"),
+        ("GET", "/v2/tickers/LTCUSD"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_set_leverage(client: DeltaClient):
     client._session = MagicMock()
     with patch.object(client, "_request", new_callable=AsyncMock) as mock_req:

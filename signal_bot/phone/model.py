@@ -130,6 +130,8 @@ def open_positions(snapshot: dict) -> list[dict]:
                 "units": units,
                 "entry": entry,
                 "mark": mark,
+                # False: the bot had no live price, so this is the last 4-hour close
+                "mark_live": p.get("mark_live") is True,
                 "stop": stop,
                 "initial_stop": initial_stop,
                 "target": target,

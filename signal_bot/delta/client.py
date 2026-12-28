@@ -350,6 +350,18 @@ class DeltaClient:
             params["underlying_asset_symbol"] = underlying_asset_symbol
         return await self._request("GET", "/v2/positions", params=params or None)
 
+    async def get_margined_positions(self) -> dict:
+        """Every open position with ``unrealized_pnl`` and ``mark_price``, in one request.
+
+        ``/v2/positions`` has only size and entry price.  This one can lag a fill by up
+        to 10 seconds (Delta's docs), so its sizes must not be trusted for decisions.
+        """
+        return await self._request("GET", "/v2/positions/margined")
+
+    async def get_ticker(self, symbol: str) -> dict:
+        """Public ticker for one product (Delta symbol, e.g. BTCUSD), with ``mark_price``."""
+        return await self._request("GET", f"/v2/tickers/{symbol}")
+
     async def set_leverage(self, product_id: int, leverage: int) -> dict:
         path = f"/v2/products/{product_id}/orders/leverage"
         return await self._request("POST", path, data={"leverage": int(leverage)})

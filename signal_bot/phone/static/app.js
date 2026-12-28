@@ -307,7 +307,7 @@ function screenPosition(n, id) {
   const atStop = isNum(p.stop) && isNum(p.entry) ? (p.stop - p.entry) * p.units * sign : null;
   const tfBtn = (t) => `<button type="button" data-tf="${t}" aria-pressed="${S.tf === t}"><span>${t.toUpperCase()}</span></button>`;
   const head = `<div class="dhead"><div class="who">${num(b.n, true)}${esc(b.name)}${sideTag(p.side)}</div>
-    <div class="big"><div>${M(p.mark, { size: 34, w: 700, ds: 15, price: true })}<span class="muted" style="display:block;margin-top:2px;font-size:12px">Price now · last 4-hour close</span></div>
+    <div class="big"><div>${M(p.mark, { size: 34, w: 700, ds: 15, price: true })}<span class="muted" style="display:block;margin-top:2px;font-size:12px">Price now${p.mark_live ? "" : " · last 4-hour close"}</span></div>
     <div style="display:flex;flex-direction:column;align-items:flex-end;padding-top:4px">${M(p.pnl, { sign: true, size: 22, w: 700, end: true, ds: 13 })}<span class="${tone(p.r)}" style="margin-top:2px;font-size:13px;font-weight:600">${rr(p.r)} · ${pct(p.pct)}</span></div></div></div>`;
   const tile = (label, v, good) => `<div class="tile ${good ? "up" : "dn"}"><span class="l">${label}</span>${M(v, { sign: true, size: 18, w: 700, ds: 13 })}</div>`;
   const working = p.protected ? status("Working") : status("Check", "bad");

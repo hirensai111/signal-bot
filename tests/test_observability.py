@@ -420,3 +420,28 @@ def test_position_mark_is_latest_4h_close_in_venue_prices():
     assert status._mark(order) == 60025.0
     assert status._mark(SimpleNamespace(symbol="XYZUSD", price_basis=None)) is None
     assert StatusService({}, None, None, None, None)._mark(order) is None
+
+
+async def test_open_trades_show_the_live_price_and_say_when_it_is_only_the_4h_close():
+    order = SimpleNamespace(
+        client_order_id="sig_1", symbol="BTCUSD", side="sell", filled_size=Decimal("5"),
+        avg_fill_price=Decimal("65000"), trail_mode=None, stop_loss_price=Decimal("66000"),
+        current_stop_price=None, take_profit_price=None, trail_distance=None, best_price=None,
+        price_basis=25, contract_value=Decimal("0.001"), stop_updated_at=None, time_stop_at=None,
+        protective_status="confirmed", submitted_at=None, created_at=None, signal_id="s",
+    )  # fmt: skip
+
+    class Store:
+        async def in_states(self, states):
+            return [order]
+
+    history = SimpleNamespace(last_close_price=lambda s: 60000.0)
+    prices = {"BTCUSD": Decimal("61234.5")}
+    adapter = SimpleNamespace(binance_symbol=lambda s: "BTCUSDT", live_mark=prices.get)
+    trend = SimpleNamespace(history=history, portfolio=SimpleNamespace(adapter=adapter))
+    status = StatusService({}, None, None, Store(), None, adapter=adapter, trend=trend)
+    [row] = await status.protection()
+    assert row["mark"] == 61234.5 and row["mark_live"] is True
+    prices.clear()  # no recent reading
+    [row] = await status.protection()
+    assert row["mark"] == 60025.0 and row["mark_live"] is False

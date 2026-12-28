@@ -164,6 +164,8 @@ public struct Position: Decodable, Sendable, Identifiable, Hashable {
     public var units: Double?
     public var entry: Double?
     public var mark: Double?
+    /// False (or missing, from an older server): `mark` is the last 4-hour close.
+    public var markLive: Bool?
     public var stop: Double?
     public var initialStop: Double?
     public var target: Double?
@@ -182,7 +184,8 @@ public struct Position: Decodable, Sendable, Identifiable, Hashable {
     public var signal: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, symbol, side, units, entry, mark, stop, initialStop = "initial_stop", target, pnl, r, pct
+        case id, symbol, side, units, entry, mark, markLive = "mark_live"
+        case stop, initialStop = "initial_stop", target, pnl, r, pct
         case value, risk, stopMode = "stop_mode", protected, protective
         case stopUpdatedAt = "stop_updated_at", timeStopAt = "time_stop_at", openedAt = "opened_at", signal
     }

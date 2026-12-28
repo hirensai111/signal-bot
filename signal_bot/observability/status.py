@@ -106,7 +106,7 @@ class StatusService:
         age = None
         curve = getattr(self.adapter, "equity_curve", None) or []
         try:
-            read_at = datetime.fromisoformat(curve[-1]["ts"])
+            read_at = datetime.fromisoformat(summary.get("as_of") or curve[-1]["ts"])
             age = (datetime.now(timezone.utc) - read_at).total_seconds()
         except (IndexError, KeyError, TypeError, ValueError):
             pass
@@ -339,6 +339,20 @@ class StatusService:
             return None
         return float(close) + float(order.price_basis or 0)
 
+    def _live_mark(self, order) -> float | None:
+        """The venue's current price for an open trade, or None without a recent reading.
+
+        For display only: sizing, limits and trailing stops stay on completed 4h closes.
+        """
+        read = getattr(self.adapter, "live_mark", None)
+        if read is None:
+            return None
+        try:
+            mark = read(order.symbol)
+        except Exception:
+            return None
+        return None if mark is None else float(mark)
+
     async def protection(self) -> list[dict[str, Any]] | dict:
         """Open positions' stops: mode, initial and current stop, trail, time stop."""
         from signal_bot.execution.orders import OrderState
@@ -351,6 +365,7 @@ class StatusService:
             return {"error": str(exc)}
         out = []
         for o in rows:
+            live = self._live_mark(o)
             target = None
             if self.trailing is not None and o.trail_mode == "stepped":
                 try:
@@ -381,7 +396,9 @@ class StatusService:
                     # venue price = reference price + basis; size x contract value = units
                     "price_basis": None if o.price_basis is None else str(o.price_basis),
                     "contract_value": str(o.contract_value or 1),
-                    "mark": self._mark(o),
+                    # the price now; without one, the last 4h close (mark_live says which)
+                    "mark": self._mark(o) if live is None else live,
+                    "mark_live": live is not None,
                     "stop_updated_at": _iso(o.stop_updated_at),
                     "time_stop_at": _iso(o.time_stop_at),
                     "protective": o.protective_status,

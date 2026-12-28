@@ -95,6 +95,18 @@ strategy at 1%, replacing the +1.5R bot.
   database and paper checkpoint, empties both, and starts a fresh $5,000 account.
 
 ### Fixed
+- **Live bot on Delta: the balance and open P&L did not move, and 8446 warned "NO STOP ON
+  VENUE" on protected trades.** Open P&L was read from `/v2/positions`, which only has size
+  and entry price, so it was always 0. The shown account now reads wallet and
+  `/v2/positions/margined` every 10 seconds (it was every 5 minutes; the saved history
+  keeps that pace). The same zero was in the equity that sizes trades and feeds the
+  drawdown limit: that now adds open P&L from real-time positions at Delta's mark price,
+  as the paper bots and the backtests do. Delta's position stream says nothing about
+  stops, which was shown as "no stop"; the 5-minute reconciliation still checks them.
+- **"Price now" is the price now, on every bot.** Open trades showed the last 4h close in
+  the control rooms and the apps. `/api/status` gives the live price and `mark_live`; with
+  no reading in the last minute it falls back to the 4h close and says so. Sizing, limits
+  and trailing stops still use completed 4h closes.
 - **Live bot on Delta: an hour after an entry, reconciliation failed and the trade's close
   could not be recorded.** Delta stops finding a filled order by the bot's own id about an
   hour after it fills (400 `order_not_found`), and the bot read that as "exchange

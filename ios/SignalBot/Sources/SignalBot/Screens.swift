@@ -563,7 +563,7 @@ struct PositionScreen: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     MoneyText(usd: p.mark, size: .figure, price: true)
-                    Text("Price now · last 4-hour close").font(Typo.small).foregroundStyle(Theme.muted)
+                    Text(p.markLive == true ? "Price now" : "Price now · last 4-hour close").font(Typo.small).foregroundStyle(Theme.muted)
                 }
                 Spacer(minLength: 8)
                 MoneyText(usd: p.pnl, size: .figure2, signed: true, align: .trailing,

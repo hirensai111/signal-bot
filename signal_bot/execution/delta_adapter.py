@@ -57,6 +57,9 @@ VENUE = "delta"
 HISTORY_LOOKBACK_DAYS = 45
 HISTORY_MAX_PAGES = 40
 
+# A shown price older than this (seconds) is not called live any more.
+LIVE_MARK_MAX_AGE = 60.0
+
 
 def _order_not_found(exc: aiohttp.ClientResponseError) -> bool:
     """Delta answers 400 with code ``order_not_found``, not 404."""
@@ -167,6 +170,8 @@ class DeltaExchangeAdapter:
         self.equity_path: Path | None = None
         self._initial: float | None = None
         self._last_point: dict | None = None
+        self._marks: dict[str, Decimal] = {}  # Delta symbol -> mark, from the last reading
+        self._marks_at: float | None = None  # monotonic time of that reading
         self._exchange_ids: dict[str, str] = {}  # our client id -> Delta's order id
 
     # ------------------------------------------------------------------
@@ -420,7 +425,6 @@ class DeltaExchangeAdapter:
                         else (target_orders[sym].stop_price if sym in target_orders else None),
                         updated_at=_ts(row.get("updated_at")),
                         trail_amount=resting.trail_amount if resting else None,
-                        extra={"unrealized_pnl": row.get("unrealized_pnl")},
                     )
                 )
         return out
@@ -563,23 +567,45 @@ class DeltaExchangeAdapter:
             raise AmbiguousOrderOutcome(f"{type(exc).__name__}: {exc}") from exc
         return next((p for p in await self.positions() if p.symbol == symbol), None)
 
-    async def account_equity(self) -> Decimal:
-        """Wallet ``balance`` plus each open position's ``unrealized_pnl`` (both documented)."""
+    async def _wallet_row(self) -> dict[str, Any]:
+        """The USD (or USDT) row of the wallet."""
         resp = await self._call("balance", self.client.get_balance())
         rows = _result(resp)
         if isinstance(resp, dict) and "balances" in resp:
             rows = resp["balances"]
-        balance = None
         for row in rows or []:
             asset = str(row.get("asset_symbol") or row.get("asset") or "").upper()
             if asset in ("USD", "USDT"):
-                balance = _dec(row.get("balance"))
-                break
-        if balance is None:
-            raise ExchangeUnavailable("no USD/USDT balance row in wallet response")
-        unrealized = sum(
-            (_dec(p.extra.get("unrealized_pnl")) for p in await self.positions()), Decimal("0")
-        )
+                return row
+        raise ExchangeUnavailable("no USD/USDT balance row in wallet response")
+
+    async def _mark_price(self, symbol: str) -> Decimal:
+        """Delta's current mark price for one product."""
+        try:
+            resp = await self._call("ticker", self.client.get_ticker(symbol))
+        except Exception as exc:
+            raise ExchangeUnavailable(f"mark price {symbol}: {exc}") from exc
+        mark = _dec((_result(resp) or {}).get("mark_price"))
+        if mark <= 0:
+            raise ExchangeUnavailable(f"no mark price for {symbol}")
+        return mark
+
+    async def account_equity(self) -> Decimal:
+        """Wallet ``balance`` plus the open positions' P&L at Delta's mark price.
+
+        This sizes new trades and feeds the drawdown limit, so it works from the
+        real-time positions: ``/v2/positions`` carries no P&L, and the margined view that
+        does can lag a close by 10 seconds and count its P&L twice.
+        """
+        balance = _dec((await self._wallet_row()).get("balance"))
+        unrealized = Decimal("0")
+        for pos in await self.positions():
+            if pos.entry_price is None:
+                raise ExchangeUnavailable(f"no entry price for the open {pos.symbol} position")
+            product = self.client.symbol_map._products[pos.symbol]
+            contract_value = _dec(product.get("contract_value"), "1")
+            mark = await self._mark_price(pos.symbol)
+            unrealized += pos.size * contract_value * (mark - pos.entry_price)
         return balance + unrealized
 
     # ------------------------------------------------------------------
@@ -604,50 +630,78 @@ class DeltaExchangeAdapter:
         tmp.write_text(json.dumps({"initial": self._initial, "curve": self.equity_curve[-20000:]}))
         tmp.replace(self.equity_path)
 
-    async def snapshot_equity(self) -> dict:
-        """One equity point: wallet balance plus open positions' unrealised P&L.
+    async def read_account(self) -> dict:
+        """The account now: wallet balance plus open positions' unrealised P&L, and marks.
 
-        Read-only (wallet and positions).  The first point ever taken is kept as the
-        starting balance, so it should be taken before the first trade.
+        Two read-only requests, for the control room and the phone app.  A position row
+        without its P&L raises: counting it as zero would show a frozen balance.
         """
-        resp = await self._call("balance", self.client.get_balance())
-        rows = _result(resp)
-        if isinstance(resp, dict) and "balances" in resp:
-            rows = resp["balances"]
-        cash = None
-        for row in rows or []:
-            asset = str(row.get("asset_symbol") or row.get("asset") or "").upper()
-            if asset in ("USD", "USDT"):
-                cash = _dec(row.get("balance"))
-                break
-        if cash is None:
-            raise ExchangeUnavailable("no USD/USDT balance row in wallet response")
-        unrealized = sum(
-            (_dec(p.extra.get("unrealized_pnl")) for p in await self.positions()), Decimal("0")
-        )
-        point = {
+        cash = _dec((await self._wallet_row()).get("balance"))
+        resp = await self._call("margined_positions", self.client.get_margined_positions())
+        unrealized = Decimal("0")
+        marks: dict[str, Decimal] = {}
+        for row in _result(resp) or []:
+            if _dec(row.get("size")) == 0:
+                continue
+            symbol = str(row.get("product_symbol") or "")
+            if row.get("unrealized_pnl") in (None, ""):
+                raise ExchangeUnavailable(f"no unrealised P&L for the open {symbol} position")
+            unrealized += _dec(row["unrealized_pnl"])
+            if _dec(row.get("mark_price")) > 0:
+                marks[symbol] = _dec(row["mark_price"])
+        self._marks, self._marks_at = marks, time.monotonic()
+        self._last_point = {
             "ts": datetime.now(timezone.utc).isoformat(),
             "equity": float(cash + unrealized),
             "cash": float(cash),
             "unrealized": float(unrealized),
         }
+        return self._last_point
+
+    def live_mark(self, symbol: str) -> Decimal | None:
+        """Delta's mark price for an open position, or None if not read recently."""
+        if self._marks_at is None or time.monotonic() - self._marks_at > LIVE_MARK_MAX_AGE:
+            return None
+        return self._marks.get(symbol)
+
+    async def snapshot_equity(self) -> dict:
+        """One point of the saved equity history.
+
+        The first point ever taken is kept as the starting balance, so it should be
+        taken before the first trade.
+        """
+        point = await self.read_account()
         if self._initial is None:
             self._initial = point["cash"]
-        self._last_point = point
         self.equity_curve.append(point)
         del self.equity_curve[:-20000]
         self._save_equity_curve()
         return point
 
-    async def run_equity_snapshots(self, interval: float = 300.0) -> None:
-        # Every 5 minutes: a snapshot reads the wallet and every product's position
-        # (about a dozen requests), so it stays well inside Delta's rate limits.
+    async def run_equity_snapshots(self, interval: float = 300.0, refresh: float = 10.0) -> None:
+        """Keep the shown account current (every ``refresh``) and its history (``interval``).
+
+        A reading is two requests, well inside Delta's rate limits.  The history stays at
+        5 minutes: the control room and app load its last 500 points, which has to reach
+        back past midnight for "today".
+        """
+        next_point = 0.0
+        failing = False
         while True:
             try:
-                await self.snapshot_equity()
+                if time.monotonic() >= next_point:
+                    await self.snapshot_equity()
+                    next_point = time.monotonic() + interval
+                else:
+                    await self.read_account()
+                if failing:
+                    logger.info("Delta account readings are back")
+                failing = False
             except Exception:
-                logger.warning("Delta equity snapshot failed", exc_info=True)
-            await asyncio.sleep(interval)
+                if not failing:  # once per outage, not every few seconds
+                    logger.warning("Delta account reading failed", exc_info=True)
+                failing = True
+            await asyncio.sleep(refresh)
 
     def account_summary(self) -> dict | None:
         """The paper broker's account summary fields, from the latest wallet snapshot.
@@ -669,18 +723,12 @@ class DeltaExchangeAdapter:
             "funding": None,
             "return_pct": (p["equity"] / initial - 1) * 100 if initial else 0.0,
             "book_source_error": None,
+            "as_of": p["ts"],
         }
 
     async def available_balance(self) -> Decimal:
-        resp = await self._call("balance", self.client.get_balance())
-        rows = _result(resp)
-        if isinstance(resp, dict) and "balances" in resp:
-            rows = resp["balances"]
-        for row in rows or []:
-            asset = str(row.get("asset_symbol") or row.get("asset") or "").upper()
-            if asset in ("USD", "USDT"):
-                return _dec(row.get("available_balance") or row.get("balance"))
-        raise ExchangeUnavailable("no USD/USDT balance row in wallet response")
+        row = await self._wallet_row()
+        return _dec(row.get("available_balance") or row.get("balance"))
 
 
 def _fill_purpose(row: dict[str, Any]) -> FillPurpose:
@@ -772,6 +820,8 @@ def _position_event(raw: dict[str, Any]) -> Event:
     )
     payload = pos.to_payload(VENUE)
     payload["product_id"] = raw.get("product_id")
+    # Position messages say nothing about stops or targets: unknown, not missing.
+    payload["has_stop_loss"] = payload["has_take_profit"] = None
     return Event.create(
         EventType.EXCHANGE_POSITION_UPDATE,
         payload,
