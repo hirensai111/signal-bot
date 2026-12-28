@@ -56,7 +56,7 @@ from signal_bot.risk.portfolio import (
     exposure_summary,
     return_correlations,
 )
-from signal_bot.signals.trend import TrendDecision, TrendParams, trend_decisions
+from signal_bot.signals.trend import TrendDecision, TrendParams, breakout_levels, trend_decisions
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +284,8 @@ class TrendPipeline:
         self._batches: dict[datetime, dict[str, TrendDecision | None]] = {}
         self._shutdown = asyncio.Event()
         self.last_batch: dict[str, Any] | None = None
+        # breakout levels per symbol, kept until that symbol's next completed bar
+        self._watch: dict[str, tuple[datetime | None, dict[str, Any] | None]] = {}
         self.counts: dict[str, int] = {}
         self.warmup_errors: dict[str, str] = {}
 
@@ -540,11 +542,41 @@ class TrendPipeline:
             signal.side,
             float(signal.entry),
             float(signal.stop_loss),
+            strength=float((signal.pattern_features or {}).get("strength", 0.0)),
             spec=spec,
             fixed_contracts=float(signal.planned_contracts) if signal.planned_contracts else None,
         )
         [verdict] = admit(state, [cand], self.limits)
         return verdict.accepted, None if verdict.accepted else f"portfolio:{verdict.reason}"
+
+    def watch(self) -> list[dict[str, Any]]:
+        """Per symbol: the last 4h close and the prices the next close must pass to enter.
+
+        Reference (signal feed) prices.  Recomputed only when a symbol gets a new bar.
+        """
+        out = []
+        for symbol in self.universe:
+            last = self.history.last_open(symbol)
+            cached = self._watch.get(symbol)
+            if cached is None or cached[0] != last:
+                levels = None
+                if last is not None and self.generator.ready(symbol):
+                    try:
+                        levels = breakout_levels(self.history.frame(symbol), self.generator.params)
+                    except Exception:
+                        logger.exception("Breakout levels for %s failed", symbol)
+                cached = (last, levels)
+                self._watch[symbol] = cached
+            out.append(
+                {
+                    "symbol": symbol,
+                    "tradable": symbol in self.tradable,
+                    "ready": self.generator.ready(symbol),
+                    "as_of": None if last is None else (last + self.step).isoformat(),
+                    **(cached[1] or {"close": None, "long_at": None, "short_at": None}),
+                }
+            )
+        return out
 
     def status(self) -> dict[str, Any]:
         return {
@@ -566,6 +598,7 @@ class TrendPipeline:
             "last_batch": self.last_batch,
             "candles": dict(self.counts),
             "portfolio": self.portfolio.last_summary,
+            "watch": self.watch(),
         }
 
 

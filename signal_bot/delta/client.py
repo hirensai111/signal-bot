@@ -139,6 +139,18 @@ class DeltaSymbolMap:
 # ---------------------------------------------------------------------------
 
 
+# The bot's order types -> Delta's ``order_type`` and ``time_in_force``.  Delta accepts only
+# limit_order and market_order ("Allowed values are limit_order,market_order", confirmed on
+# testnet 20 Dec 2026); an immediate-or-cancel limit is a limit_order with time_in_force ioc.
+DELTA_ORDER_TYPES: dict[str, tuple[str, str | None]] = {
+    "limit_ioc": ("limit_order", "ioc"),
+    "limit": ("limit_order", "gtc"),
+    "limit_order": ("limit_order", "gtc"),
+    "market": ("market_order", None),
+    "market_order": ("market_order", None),
+}
+
+
 def signed_trail_amount(trail_amount: Decimal, entry_side: str) -> Decimal:
     """Delta's trail amount with the sign set by ``DELTA_TRAIL_AMOUNT_SIGN``.
 
@@ -338,6 +350,18 @@ class DeltaClient:
             params["underlying_asset_symbol"] = underlying_asset_symbol
         return await self._request("GET", "/v2/positions", params=params or None)
 
+    async def get_margined_positions(self) -> dict:
+        """Every open position with ``unrealized_pnl`` and ``mark_price``, in one request.
+
+        ``/v2/positions`` has only size and entry price.  This one can lag a fill by up
+        to 10 seconds (Delta's docs), so its sizes must not be trusted for decisions.
+        """
+        return await self._request("GET", "/v2/positions/margined")
+
+    async def get_ticker(self, symbol: str) -> dict:
+        """Public ticker for one product (Delta symbol, e.g. BTCUSD), with ``mark_price``."""
+        return await self._request("GET", f"/v2/tickers/{symbol}")
+
     async def set_leverage(self, product_id: int, leverage: int) -> dict:
         path = f"/v2/products/{product_id}/orders/leverage"
         return await self._request("POST", path, data={"leverage": int(leverage)})
@@ -390,14 +414,20 @@ class DeltaClient:
             else:
                 raise ValueError(f"Cannot resolve product_id for symbol {symbol}")
 
+        try:
+            delta_type, time_in_force = DELTA_ORDER_TYPES[order_type]
+        except KeyError:
+            raise ValueError(f"Unsupported order type for Delta: {order_type!r}") from None
         body: dict[str, Any] = {
             "product_id": product_id,
             "size": size,
             "side": side.lower(),
-            "order_type": order_type,
+            "order_type": delta_type,
             "client_order_id": client_order_id,
             "bracket_stop_trigger_method": "last_traded_price",
         }
+        if time_in_force is not None:
+            body["time_in_force"] = time_in_force
         if trail_amount is not None:
             body["bracket_trail_amount"] = str(signed_trail_amount(trail_amount, side))
         elif stop_loss_price is not None:
@@ -406,7 +436,7 @@ class DeltaClient:
         if take_profit_price is not None:
             body["bracket_take_profit_price"] = str(take_profit_price)
             body["bracket_take_profit_limit_price"] = str(take_profit_price)
-        if entry_price is not None and "limit" in order_type:
+        if entry_price is not None and delta_type == "limit_order":
             body["limit_price"] = str(entry_price)
         return await self._request("POST", "/v2/orders", data=body)
 
@@ -531,20 +561,21 @@ class DeltaClient:
 
     async def get_order_history(
         self,
-        product_id: int,
-        start: str,
-        end: str,
+        start_time_us: int | None = None,
+        after: str | None = None,
+        page_size: int = 50,
     ) -> dict:
-        """*start* and *end* should be ISO-8601 strings."""
-        return await self._request(
-            "GET",
-            "/v2/orders/history",
-            params={
-                "product_id": product_id,
-                "start_time": start,
-                "end_time": end,
-            },
-        )
+        """One page of closed and cancelled orders, newest first.
+
+        *start_time_us* is epoch microseconds; *after* is the ``meta.after`` cursor of the
+        previous page (absent on the last one).
+        """
+        params: dict[str, Any] = {"page_size": page_size}
+        if start_time_us is not None:
+            params["start_time"] = int(start_time_us)
+        if after:
+            params["after"] = after
+        return await self._request("GET", "/v2/orders/history", params=params)
 
 
 # ---------------------------------------------------------------------------

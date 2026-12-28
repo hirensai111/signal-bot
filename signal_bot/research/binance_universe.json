@@ -1,0 +1,106 @@
+{
+ "source": "GET https://fapi.binance.com/fapi/v1/exchangeInfo",
+ "fetched_at": "2026-12-08T14:45:17Z",
+ "note": "Binance USD-M perpetuals. contract_value = LOT_SIZE stepSize (one contract = one step, as the live Binance adapter sizes); position_size_limit = MARKET_LOT_SIZE maxQty in steps; launch_time = onboardDate.",
+ "products": [
+  {
+   "binance_symbol": "BTCUSDT",
+   "contract_value": "0.001",
+   "position_size_limit": 120000,
+   "launch_time": "2019-09-08T17:55:00Z",
+   "tick_size": "0.1",
+   "min_qty": "0.001",
+   "min_notional": "50"
+  },
+  {
+   "binance_symbol": "ETHUSDT",
+   "contract_value": "0.001",
+   "position_size_limit": 2000000,
+   "launch_time": "2019-11-27T07:45:00Z",
+   "tick_size": "0.01",
+   "min_qty": "0.001",
+   "min_notional": "20"
+  },
+  {
+   "binance_symbol": "SOLUSDT",
+   "contract_value": "0.01",
+   "position_size_limit": 8000000,
+   "launch_time": "2020-09-14T07:00:00Z",
+   "tick_size": "0.01",
+   "min_qty": "0.01",
+   "min_notional": "5"
+  },
+  {
+   "binance_symbol": "XRPUSDT",
+   "contract_value": "0.1",
+   "position_size_limit": 20000000,
+   "launch_time": "2020-01-06T08:20:00Z",
+   "tick_size": "0.0001",
+   "min_qty": "0.1",
+   "min_notional": "5"
+  },
+  {
+   "binance_symbol": "DOGEUSDT",
+   "contract_value": "1",
+   "position_size_limit": 30000000,
+   "launch_time": "2020-07-10T09:00:00Z",
+   "tick_size": "0.00001",
+   "min_qty": "1",
+   "min_notional": "5"
+  },
+  {
+   "binance_symbol": "BNBUSDT",
+   "contract_value": "0.01",
+   "position_size_limit": 200000,
+   "launch_time": "2020-02-10T08:00:00Z",
+   "tick_size": "0.01",
+   "min_qty": "0.01",
+   "min_notional": "5"
+  },
+  {
+   "binance_symbol": "ADAUSDT",
+   "contract_value": "1",
+   "position_size_limit": 3000000,
+   "launch_time": "2020-01-31T08:00:00Z",
+   "tick_size": "0.0001",
+   "min_qty": "1",
+   "min_notional": "5"
+  },
+  {
+   "binance_symbol": "LINKUSDT",
+   "contract_value": "0.01",
+   "position_size_limit": 5000000,
+   "launch_time": "2020-01-17T08:00:00Z",
+   "tick_size": "0.001",
+   "min_qty": "0.01",
+   "min_notional": "20"
+  },
+  {
+   "binance_symbol": "LTCUSDT",
+   "contract_value": "0.001",
+   "position_size_limit": 100000000,
+   "launch_time": "2020-01-09T08:05:00Z",
+   "tick_size": "0.01",
+   "min_qty": "0.001",
+   "min_notional": "20"
+  },
+  {
+   "binance_symbol": "AVAXUSDT",
+   "contract_value": "1",
+   "position_size_limit": 50000,
+   "launch_time": "2020-09-23T07:00:00Z",
+   "tick_size": "0.001",
+   "min_qty": "1",
+   "min_notional": "5"
+  },
+  {
+   "binance_symbol": "DOTUSDT",
+   "contract_value": "0.1",
+   "position_size_limit": 4000000,
+   "launch_time": "2020-08-22T07:00:00Z",
+   "tick_size": "0.0001",
+   "min_qty": "0.1",
+   "min_notional": "5"
+  }
+ ]
+}

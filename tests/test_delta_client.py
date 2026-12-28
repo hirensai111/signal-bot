@@ -156,6 +156,18 @@ async def test_get_open_positions(client: DeltaClient):
 
 
 @pytest.mark.asyncio
+async def test_pnl_and_mark_price_come_from_their_own_endpoints(client: DeltaClient):
+    client._session = MagicMock()
+    with patch.object(client, "_request", new_callable=AsyncMock) as mock_req:
+        await client.get_margined_positions()
+        await client.get_ticker("LTCUSD")
+    assert [c.args for c in mock_req.await_args_list] == [
+        ("GET", "/v2/positions/margined"),
+        ("GET", "/v2/tickers/LTCUSD"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_set_leverage(client: DeltaClient):
     client._session = MagicMock()
     with patch.object(client, "_request", new_callable=AsyncMock) as mock_req:
@@ -212,16 +224,16 @@ async def test_get_order_status(client: DeltaClient):
 async def test_get_order_history(client: DeltaClient):
     client._session = MagicMock()
     with patch.object(client, "_request", new_callable=AsyncMock) as mock_req:
-        await client.get_order_history(27, "2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z")
-    mock_req.assert_awaited_once_with(
-        "GET",
-        "/v2/orders/history",
-        params={
-            "product_id": 27,
-            "start_time": "2024-01-01T00:00:00Z",
-            "end_time": "2024-01-02T00:00:00Z",
-        },
-    )
+        await client.get_order_history(start_time_us=1_700_000_000_000_000, after="cur")
+        await client.get_order_history()
+    first, last = mock_req.await_args_list
+    assert first.args == ("GET", "/v2/orders/history")
+    assert first.kwargs["params"] == {
+        "page_size": 50,
+        "start_time": 1_700_000_000_000_000,
+        "after": "cur",
+    }
+    assert last.kwargs["params"] == {"page_size": 50}
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +265,8 @@ async def test_place_bracket_order_payload(client: DeltaClient):
     assert body["product_id"] == 27
     assert body["size"] == 10
     assert body["side"] == "buy"
-    assert body["order_type"] == "limit_ioc"
+    # Delta only knows limit_order and market_order; IOC is a time_in_force
+    assert body["order_type"] == "limit_order" and body["time_in_force"] == "ioc"
     assert body["client_order_id"] == "test-coid-1"
     assert body["limit_price"] == "65000"
     assert body["bracket_stop_loss_price"] == "64000"
@@ -599,3 +612,55 @@ async def test_ws_connect_sends_origin_header():
     headers = kwargs["headers"]
     assert headers["Origin"] == "https://demo.delta.exchange"
     assert "Mozilla/5.0" in headers["User-Agent"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ours, delta_type, tif, has_limit",
+    [
+        ("limit_ioc", "limit_order", "ioc", True),
+        ("limit", "limit_order", "gtc", True),
+        ("market", "market_order", None, False),
+        ("market_order", "market_order", None, False),
+    ],
+)
+async def test_order_types_are_translated_to_the_two_delta_accepts(
+    client: DeltaClient, ours, delta_type, tif, has_limit
+):
+    """Delta rejected "limit_ioc" on testnet: "Allowed values are limit_order,market_order"."""
+    client._session = MagicMock()
+    client._products_cache = _make_products_response()["products"]
+    with patch.object(client, "_request", new_callable=AsyncMock) as mock_req:
+        await client.place_bracket_order(
+            symbol="BTCUSD",
+            side="sell",
+            size=1,
+            entry_price=Decimal("65000"),
+            stop_loss_price=Decimal("66000"),
+            take_profit_price=Decimal("63000"),
+            client_order_id="coid-types",
+            order_type=ours,
+        )
+    body = mock_req.call_args.kwargs["data"]
+    assert body["order_type"] == delta_type
+    assert body.get("time_in_force") == tif
+    assert ("limit_price" in body) is has_limit
+    assert body["order_type"] in ("limit_order", "market_order")
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_order_type_is_refused_before_any_request(client: DeltaClient):
+    client._session = MagicMock()
+    client._products_cache = _make_products_response()["products"]
+    with patch.object(client, "_request", new_callable=AsyncMock) as mock_req:
+        with pytest.raises(ValueError, match="Unsupported order type"):
+            await client.place_bracket_order(
+                symbol="BTCUSD",
+                side="buy",
+                size=1,
+                stop_loss_price=Decimal("64000"),
+                take_profit_price=None,
+                client_order_id="coid-bad",
+                order_type="post_only_maybe",
+            )
+    mock_req.assert_not_awaited()

@@ -10,6 +10,9 @@
 #   Control room   127.0.0.1:8080   status; halt/resume need OPERATOR_TOKEN
 #   Control room   127.0.0.1:8081   the optional second paper bot (profile "tp", below)
 #   Control room   127.0.0.1:8082   the optional third paper bot (profile "tp2", below)
+#   Control room   127.0.0.1:8083   the optional Binance demo bot (profile "bn", below)
+#   Control room   127.0.0.1:8084   the optional LIVE Delta bot, real money (profile "live", below)
+#   Phone app      127.0.0.1:8090   every bot on one page, for your phone (service "phone")
 #   Prometheus     127.0.0.1:9090   Alertmanager 127.0.0.1:9093   Loki 127.0.0.1:3100
 
 x-logging: &logging
@@ -70,11 +73,12 @@ services:
     stop_grace_period: 30s
     logging: *logging
 
-  # Optional second paper bot for a side-by-side forward test: the same entries with a
-  # fixed +1.5R take-profit and no trailing stop (trend_portfolio_tp15.toml).  Its own
-  # $10k paper account, database (signal_bot_tp, created by db-roles), state volume and
-  # control room on 8081.  Off unless started with the "tp" profile:
-  #   docker compose --profile tp up -d bot-tp
+  # Optional second paper bot (since Dec 2026; it ran the +1.5R bot before): the third
+  # bot's strategy at 1% base risk with every account rule doubled and "idea H" risk
+  # sizing (0.5%-1.5% per trade by breakout strength, up to 4 entries per bar, open risk
+  # shared pro rata; trend_portfolio_tp15_pause_h.toml).  Its own $5,000 paper account,
+  # database (signal_bot_tp, created by db-roles), state volume and control room on 8081.
+  # Off unless started with the "tp" profile (docs/deployment.md, "Second paper bot").
   bot-tp:
     image: signal-bot:${SIGNAL_BOT_COMMIT:-local}
     pull_policy: never  # built by the "bot" service (docker compose build bot)
@@ -82,15 +86,20 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://signalbot:${POSTGRES_PASSWORD}@postgres:5432/signal_bot_tp
-      STRATEGY_CONFIG: signal_bot/research/strategies/trend_portfolio_tp15.toml
+      STRATEGY_CONFIG: signal_bot/research/strategies/trend_portfolio_tp15_pause_h.toml
       EXEC_MODE: paper
       PAPER_ONLY: "true"
+      # A fresh paper account starts at $5,000 (read only when no paper state exists yet).
+      PAPER_INITIAL_EQUITY: "5000"
+      # The largest soft-sized trade risks 1.5%; the shared .env cap (1.0) would scale the
+      # whole bot down to 0.67% base, so this bot sets its own cap at the researched 1.5%.
+      RISK_PCT_PER_TRADE: "1.5"
       OPS_HOST: 0.0.0.0
       LOG_FORMAT: json
       PAPER_STATE_PATH: /home/bot/data/paper_state.json
       # Shares the Telegram bot and chat: messages are tagged, and only the main bot
       # answers commands (Telegram allows one command listener per bot token).
-      BOT_LABEL: "TP 1.5R"
+      BOT_LABEL: "Pause + H 1%"
       TELEGRAM_COMMANDS: "false"
     volumes: [botdata-tp:/home/bot/data]
     depends_on:
@@ -130,6 +139,132 @@ services:
     ports: ["127.0.0.1:8082:8080"]
     restart: unless-stopped
     stop_grace_period: 30s
+    logging: *logging
+
+  # Optional Binance demo bot: the main strategy at 1% risk with every account rule doubled
+  # (trend_portfolio_1pct.toml), placing real orders on Binance USD-M futures DEMO TRADING
+  # (demo-fapi.binance.com, practice funds), next to the three 0.5% paper bots.  Signals
+  # still come from production Binance market data.  BINANCE_TRADE_MODE is pinned to demo
+  # here and never read from .env; the keys are BINANCE_FUTURES_API_KEY / _SECRET in .env.
+  # Own database signal_bot_bn, state volume and control room on 8083.  Off unless the
+  # "bn" profile is enabled (docs/deployment.md, "Binance demo bot").
+  bot-bn:
+    image: signal-bot:${SIGNAL_BOT_COMMIT:-local}
+    pull_policy: never  # built by the "bot" service (docker compose build bot)
+    profiles: ["bn"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://signalbot:${POSTGRES_PASSWORD}@postgres:5432/signal_bot_bn
+      STRATEGY_CONFIG: signal_bot/research/strategies/trend_portfolio_1pct.toml
+      EXEC_MODE: live
+      EXEC_VENUE: binance
+      BINANCE_TRADE_MODE: demo
+      PAPER_ONLY: "false"
+      LIVE_TRADING_ACKNOWLEDGED: "false"
+      OPS_HOST: 0.0.0.0
+      LOG_FORMAT: json
+      PAPER_STATE_PATH: /home/bot/data/paper_state.json
+      BOT_LABEL: "Binance demo 1%"
+      TELEGRAM_COMMANDS: "false"
+    volumes: [botdata-bn:/home/bot/data]
+    depends_on:
+      postgres: {condition: service_healthy}
+      db-roles: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8083:8080"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *logging
+
+  # LIVE bot, REAL MONEY: "Old H" (trend_portfolio_tp15_pause_h.toml: the third bot's +1.5R
+  # strategy at 1% base risk, sized 0.5%-1.5% by breakout strength, every account rule
+  # doubled) placing real orders on Delta Exchange India PRODUCTION.  Off unless the
+  # "live" profile is enabled, and it refuses to start until all three are set in .env:
+  #   DELTA_LIVE_API_KEY / DELTA_LIVE_API_SECRET   a production key with trading permission
+  #                                                and this server's IP whitelisted
+  #   DELTA_LIVE_ACKNOWLEDGED=true                 the owner's go-ahead for real money
+  # The key has its own names so no other bot can pick it up, and the paper bots keep
+  # their PAPER_ONLY lock.  ENTRIES_NOT_BEFORE holds new entries until the scheduled
+  # start (default 31 Dec 2026 18:30 UTC = 1 Jan 2027 00:00 IST); before that the bot
+  # runs, signs in and reconciles but takes no trade.  Sizes come from the real account
+  # balance.  Own database signal_bot_live, state volume and control room on 8084
+  # (docs/deployment.md, "Live bot on Delta Exchange India").
+  bot-live:
+    image: signal-bot:${SIGNAL_BOT_COMMIT:-local}
+    pull_policy: never  # built by the "bot" service (docker compose build bot)
+    profiles: ["live"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://signalbot:${POSTGRES_PASSWORD}@postgres:5432/signal_bot_live
+      STRATEGY_CONFIG: signal_bot/research/strategies/trend_portfolio_tp15_pause_h.toml
+      EXEC_MODE: live
+      EXEC_VENUE: delta
+      DELTA_MODE: production
+      PAPER_ONLY: "false"
+      DELTA_API_KEY: ${DELTA_LIVE_API_KEY:-}
+      DELTA_API_SECRET: ${DELTA_LIVE_API_SECRET:-}
+      LIVE_TRADING_ACKNOWLEDGED: ${DELTA_LIVE_ACKNOWLEDGED:-false}
+      ENTRIES_NOT_BEFORE: ${DELTA_LIVE_ENTRIES_NOT_BEFORE:-2026-12-31T18:30:00+00:00}
+      # The largest soft-sized trade risks 1.5% (1% base x 1.5), as researched.
+      RISK_PCT_PER_TRADE: "1.5"
+      OPS_HOST: 0.0.0.0
+      LOG_FORMAT: json
+      PAPER_STATE_PATH: /home/bot/data/paper_state.json
+      BOT_LABEL: "LIVE Delta Old H"
+      TELEGRAM_COMMANDS: "false"
+    volumes: [botdata-live:/home/bot/data]
+    depends_on:
+      postgres: {condition: service_healthy}
+      db-roles: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8084:8080"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *logging
+
+  # The phone app: every bot on one page you can add to your phone's home screen
+  # (docs/deployment.md, "Phone app").  It reads each bot's /api/status over this
+  # network and passes Stop/Restart on with the token typed on the phone.  It has no
+  # .env and holds no secret, so on its own it can only read.  Bots whose profile is
+  # off show as "Not reachable".  Reach it with: tailscale serve --https=8447.
+  phone:
+    image: signal-bot:${SIGNAL_BOT_COMMIT:-local}
+    pull_policy: never  # built by the "bot" service (docker compose build bot)
+    command: ["signal-bot-phone"]
+    environment:
+      PHONE_HOST: 0.0.0.0
+      PHONE_PORT: "8080"
+      PHONE_BOTS: ${PHONE_BOTS:-1|Live (Old H)|live|http://bot-live:8080; 2|Main|paper|http://bot:8080; 3|Third|paper|http://bot-tp2:8080; 4|Pause + H|paper|http://bot-tp:8080; 5|Binance demo|demo|http://bot-bn:8080}
+      PHONE_USD_INR: ${PHONE_USD_INR:-85}
+      PHONE_ALERTMANAGER_URL: http://alertmanager:9093
+      PHONE_NOTIFIER_URL: http://notifier:8080
+      LOG_FORMAT: json
+    ports: ["127.0.0.1:8090:8080"]
+    restart: unless-stopped
+    logging: *logging
+
+  # Notifications for the iPhone app: watches the bots through the phone service and
+  # sends what changed through Apple's push service.  It is the only service that holds
+  # Apple's push key, read from ./secrets/apns (a file you put there; see
+  # docs/deployment.md, "Notifications").  It has none of the bots' secrets and is not
+  # published: the app reaches it through the phone service.  Without the key it still
+  # runs and fills the app's inbox.
+  notifier:
+    image: signal-bot:${SIGNAL_BOT_COMMIT:-local}
+    pull_policy: never  # built by the "bot" service (docker compose build bot)
+    command: ["signal-bot-notify"]
+    environment:
+      NOTIFY_HOST: 0.0.0.0
+      NOTIFY_PORT: "8080"
+      NOTIFY_OVERVIEW_URL: http://phone:8080/api/overview
+      NOTIFY_STATE: /home/bot/data/notify.json
+      APNS_KEY_DIR: /run/apns
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_TOPIC: ${APNS_TOPIC:-com.signalbot.phone}
+      LOG_FORMAT: json
+    volumes:
+      - notifier-data:/home/bot/data
+      - ./secrets/apns:/run/apns:ro
+    restart: unless-stopped
     logging: *logging
 
   prometheus:
@@ -234,6 +369,8 @@ services:
       - botdata:/botdata:ro
       - botdata-tp:/botdata-tp:ro
       - botdata-tp2:/botdata-tp2:ro
+      - botdata-bn:/botdata-bn:ro
+      - botdata-live:/botdata-live:ro
     entrypoint: ["sh", "/backup.sh"]
     depends_on:
       postgres: {condition: service_healthy}
@@ -241,10 +378,13 @@ services:
     logging: *logging
 
 volumes:
+  notifier-data:
   pgdata:
   botdata:
   botdata-tp:
   botdata-tp2:
+  botdata-bn:
+  botdata-live:
   prometheus-data:
   alertmanager-data:
   loki-data:

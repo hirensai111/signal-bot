@@ -1,11 +1,13 @@
 """Reconciler: venue truth vs local intent."""
 
 import asyncio
+from dataclasses import replace
 from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from signal_bot.execution.adapter import OrderRequest
+from signal_bot.execution.adapter import ExchangeUnavailable, OrderRequest
 from signal_bot.execution.orders import OrderState
 from tests.harness import Harness
 
@@ -45,6 +47,35 @@ async def test_missed_fill_is_adopted_from_venue(h):
     assert local.state == S.FILLED
     assert local.protective_status == "confirmed"
     assert {d["kind"] for d in h.reconciler.last_discrepancies} == {"missed_order_update"}
+    fills = await h.store.fills_for(local.client_order_id)
+    assert sum((f.qty for f in fills if f.purpose == "entry"), Decimal("0")) == local.filled_size
+    await h.reconciler.reconcile_now()
+    assert len(await h.store.fills_for(local.client_order_id)) == len(fills)
+
+
+async def test_a_fully_recorded_entry_is_not_looked_up_again(h):
+    """Delta stops finding a filled entry by client id after about an hour."""
+    sig = await h.make_signal()
+    await h.submit(sig)
+    h.venue.fills_for = AsyncMock(side_effect=ExchangeUnavailable("order_not_found"))
+    assert await h.reconciler.reconcile_now() is True
+    h.venue.fills_for.assert_not_awaited()
+
+
+async def test_one_unverifiable_order_does_not_hide_an_unprotected_one(h):
+    first = await h.make_signal()
+    second = await h.make_signal(symbol="ETHUSDT", entry="3500", stop="3450", tp="3600")
+    await h.submit(first)
+    await h.submit(second)
+    orders = [await h.order_for(first), await h.order_for(second)]
+    assert [o.state for o in orders] == [S.FILLED, S.FILLED]
+    h.reconciler._backfill_entry_fills = AsyncMock(side_effect=ExchangeUnavailable("down"))
+    h.reconciler.engine = MagicMock(ensure_protection=AsyncMock())
+    positions = [replace(p, has_stop_loss=False) for p in await h.venue.positions()]
+    h.venue.positions = AsyncMock(return_value=positions)
+    assert await h.reconciler.reconcile_now() is False  # still reported as failed
+    checked = {c.args[0] for c in h.reconciler.engine.ensure_protection.await_args_list}
+    assert checked == {o.client_order_id for o in orders}
 
 
 async def test_missed_close_is_reconstructed(h):
@@ -83,6 +114,32 @@ async def test_orphan_order_with_our_prefix_alerts(h):
     )
     await h.reconciler.reconcile_now()
     assert {"kind": "orphan_order", "order": "sig_deadbeef"} in h.reconciler.last_discrepancies
+
+
+async def test_stops_named_after_an_open_entry_are_not_orphans(h):
+    from signal_bot.tracking.reconciliation import protective_parent_id
+
+    h.config.order_type = "limit"
+    sig = await h.make_signal()
+    await h.submit(sig)
+    parent = (await h.order_for(sig)).client_order_id
+    assert protective_parent_id(parent + "S0") == parent
+    assert protective_parent_id(parent + "X") is None and protective_parent_id(parent) is None
+    await h.venue.place_order(
+        OrderRequest(parent + "S0", "BTCUSD", "sell", Decimal("1"), "limit", Decimal("70000"))
+    )
+    await h.reconciler.reconcile_now()
+    assert not any(d["kind"] == "orphan_order" for d in h.reconciler.last_discrepancies)
+
+
+async def test_a_stop_whose_entry_is_unknown_still_alerts(h):
+    h.config.order_type = "limit"
+    ghost = "sig_" + "0" * 28 + "S0"
+    await h.venue.place_order(
+        OrderRequest(ghost, "BTCUSD", "sell", Decimal("1"), "limit", Decimal("70000"))
+    )
+    await h.reconciler.reconcile_now()
+    assert {"kind": "orphan_order", "order": ghost} in h.reconciler.last_discrepancies
 
 
 async def test_pending_order_never_sent_is_cancelled_after_grace(h):

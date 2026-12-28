@@ -1,5 +1,7 @@
 # Environment & secrets
 .env
+# Apple's push key for the notifier (docs/deployment.md, "Notifications")
+secrets/
 
 # Python
 __pycache__/

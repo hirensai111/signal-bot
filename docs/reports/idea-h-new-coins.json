@@ -1,0 +1,140 @@
+{
+ "meta": {
+  "run_at": "2026-12-08T11:20:08+00:00",
+  "git": {
+   "commit": "e2f9f55a81a1dfe5a24a6e7e412a2568a7532b23",
+   "dirty": true,
+   "source": "git"
+  },
+  "span": [
+   "2021-01-01",
+   "2026-12-01"
+  ]
+ },
+ "11": {
+  "flat": {
+   "ret_pct": 402.8,
+   "max_dd_pct": -29.3,
+   "trades": 1669,
+   "avg_r": 0.1209,
+   "halted": false,
+   "last_entry": "2026-11-20 16:00:00+00:00"
+  },
+  "idea H": {
+   "ret_pct": 757.1,
+   "max_dd_pct": -29.1,
+   "trades": 1850,
+   "avg_r": 0.1077,
+   "halted": false,
+   "last_entry": "2026-11-21 00:00:00+00:00"
+  }
+ },
+ "A": {
+  "flat": {
+   "ret_pct": -35.3,
+   "max_dd_pct": -40.0,
+   "trades": 845,
+   "avg_r": -0.0536,
+   "halted": true,
+   "last_entry": "2024-01-08 00:00:00+00:00"
+  },
+  "idea H": {
+   "ret_pct": -21.6,
+   "max_dd_pct": -40.2,
+   "trades": 966,
+   "avg_r": -0.0566,
+   "halted": true,
+   "last_entry": "2024-02-27 20:00:00+00:00"
+  }
+ },
+ "B": {
+  "flat": {
+   "ret_pct": 103.1,
+   "max_dd_pct": -21.6,
+   "trades": 607,
+   "avg_r": 0.135,
+   "halted": false,
+   "last_entry": "2026-11-20 12:00:00+00:00"
+  },
+  "idea H": {
+   "ret_pct": 112.3,
+   "max_dd_pct": -19.8,
+   "trades": 624,
+   "avg_r": 0.1319,
+   "halted": false,
+   "last_entry": "2026-11-20 16:00:00+00:00"
+  }
+ },
+ "A8": {
+  "flat": {
+   "ret_pct": -12.8,
+   "max_dd_pct": -40.8,
+   "trades": 768,
+   "avg_r": -0.0364,
+   "halted": true,
+   "last_entry": "2024-05-31 12:00:00+00:00"
+  },
+  "idea H": {
+   "ret_pct": -3.4,
+   "max_dd_pct": -40.6,
+   "trades": 764,
+   "avg_r": -0.0361,
+   "halted": true,
+   "last_entry": "2024-03-29 12:00:00+00:00"
+  }
+ },
+ "11+A8": {
+  "flat": {
+   "ret_pct": -3.2,
+   "max_dd_pct": -40.3,
+   "trades": 1147,
+   "avg_r": 0.0064,
+   "halted": true,
+   "last_entry": "2024-02-05 08:00:00+00:00"
+  },
+  "idea H": {
+   "ret_pct": 26.9,
+   "max_dd_pct": -40.7,
+   "trades": 1328,
+   "avg_r": -0.016,
+   "halted": true,
+   "last_entry": "2024-05-30 04:00:00+00:00"
+  }
+ },
+ "11+A": {
+  "flat": {
+   "ret_pct": -16.0,
+   "max_dd_pct": -40.8,
+   "trades": 1184,
+   "avg_r": -0.0021,
+   "halted": true,
+   "last_entry": "2023-12-26 00:00:00+00:00"
+  },
+  "idea H": {
+   "ret_pct": 15.2,
+   "max_dd_pct": -40.5,
+   "trades": 1431,
+   "avg_r": -0.022,
+   "halted": true,
+   "last_entry": "2024-05-30 04:00:00+00:00"
+  }
+ },
+ "11+A+B": {
+  "flat": {
+   "ret_pct": -15.5,
+   "max_dd_pct": -40.2,
+   "trades": 1332,
+   "avg_r": -0.001,
+   "halted": true,
+   "last_entry": "2024-03-03 00:00:00+00:00"
+  },
+  "idea H": {
+   "ret_pct": 93.2,
+   "max_dd_pct": -41.5,
+   "trades": 2625,
+   "avg_r": 0.0153,
+   "halted": true,
+   "last_entry": "2026-10-11 12:00:00+00:00"
+  }
+ }
+}

@@ -55,3 +55,20 @@ def test_strategy_config_resolves_inside_an_installed_package(tmp_path, monkeypa
 
     with pytest.raises(FileNotFoundError):
         resolve_strategy_config("signal_bot/research/strategies/does_not_exist.toml")
+
+
+def test_scheduled_start_needs_an_iso_time_with_a_utc_offset():
+    from datetime import datetime, timezone
+
+    from signal_bot.config import Settings
+
+    assert Settings(_env_file=None).entries_not_before_at() is None
+    midnight_ist = datetime(2026, 12, 31, 18, 30, tzinfo=timezone.utc)
+    for raw in ("2026-12-31T18:30:00+00:00", "2026-12-31T18:30:00Z", "2027-01-01T00:00:00+05:30"):
+        s = Settings(_env_file=None, entries_not_before=raw)
+        assert s.entries_not_before_at() == midnight_ist, raw
+        assert not [p for p in s.validate_for_startup() if "ENTRIES_NOT_BEFORE" in p]
+    # no offset (would be read in the wrong time zone) and nonsense are refused at startup
+    for raw in ("2027-01-01T00:00:00", "1st jan midnight"):
+        problems = Settings(_env_file=None, entries_not_before=raw).validate_for_startup()
+        assert any("ENTRIES_NOT_BEFORE" in p for p in problems), raw
